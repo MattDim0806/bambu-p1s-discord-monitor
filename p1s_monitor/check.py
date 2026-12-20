@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import ssl
 import threading
 import time
 from dataclasses import dataclass
 
+import discord
+
 from . import camera, printer
 from .camera import CameraClient
-from .config import Config
+from .config import Config, Secrets
+from .detector import Detector, model_path
 from .printer import Link, PrinterClient
 from .state import PrinterStatus
 from .tls import make_context
@@ -21,7 +25,7 @@ TIMEOUT_S = 20
 @dataclass(frozen=True)
 class CheckResult:
     name: str
-    ok: bool
+    ok: bool | None  # None 表示尚未設定
     detail: str
 
 
@@ -96,10 +100,44 @@ def check_camera(cfg: Config) -> CheckResult:
     return CheckResult(name, True, f"已存到 {path}（{len(frame.jpeg) // 1024} KB）")
 
 
+def check_model(cfg: Config) -> CheckResult:
+    name = "炒麵偵測模型"
+    if not model_path(cfg.data_dir).exists():
+        return CheckResult(name, None, "請執行 python -m p1s_monitor install-model")
+    try:
+        Detector(model_path(cfg.data_dir))
+    except Exception as err:  # onnxruntime 的錯誤型別沒有共同的公開基底
+        return CheckResult(name, False, f"無法載入：{err}")
+    return CheckResult(name, True, "可以載入")
+
+
+async def _lookup_channel(secrets: Secrets) -> str:
+    async with discord.Client(intents=discord.Intents.none()) as client:
+        await client.login(secrets.discord_token)
+        return (await client.fetch_channel(secrets.channel_id)).name
+
+
+def check_discord(cfg: Config) -> CheckResult:
+    name, secrets = "Discord", cfg.secrets
+    if not (secrets.discord_token and secrets.channel_id and secrets.allowed_user_ids):
+        keys = "DISCORD_TOKEN、DISCORD_CHANNEL_ID、DISCORD_ALLOWED_USER_IDS"
+        return CheckResult(name, None, f"請在 .env 填入 {keys}")
+    try:
+        channel = asyncio.run(asyncio.wait_for(_lookup_channel(secrets), TIMEOUT_S + 10))
+    except discord.LoginFailure:
+        return CheckResult(name, False, "登入失敗，請確認 token")
+    except (discord.HTTPException, discord.InvalidData, AttributeError):
+        return CheckResult(name, False, "看不到頻道，請確認頻道 ID，以及機器人已加入伺服器")
+    except (OSError, TimeoutError) as err:
+        return CheckResult(name, False, f"無法連線：{type(err).__name__}")
+    return CheckResult(name, True, f"已登入，可看到頻道 #{channel}")
+
+
 def run_checks(cfg: Config) -> int:
     results = []
-    for check in (check_printer, check_camera):
+    for check in (check_printer, check_camera, check_model, check_discord):
         result = check(cfg)
         results.append(result)
-        print(f"[{'通過' if result.ok else '失敗'}] {result.name}：{result.detail}", flush=True)
-    return 0 if all(result.ok for result in results) else 1
+        label = {True: "通過", False: "失敗", None: "尚未設定"}[result.ok]
+        print(f"[{label}] {result.name}：{result.detail}", flush=True)
+    return 1 if any(result.ok is False for result in results) else 0

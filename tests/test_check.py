@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+
+import discord
 import pytest
 
 from p1s_monitor import __main__ as cli
@@ -90,3 +93,37 @@ def test_config_error_is_friendly(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert cli.main(["check"]) == 2
     assert "PRINTER_IP" in capsys.readouterr().err
+
+
+def test_unset_parts_are_not_failures(project, capsys):
+    assert cli.main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("[尚未設定]") == 2
+    assert "install-model" in out and "DISCORD_TOKEN" in out
+
+
+DISCORD_ENV = "DISCORD_TOKEN=token-secret\nDISCORD_CHANNEL_ID=99\nDISCORD_ALLOWED_USER_IDS=1\n"
+
+
+@pytest.mark.parametrize(
+    "error,code,text",
+    [
+        (None, 0, "#prints"),
+        (discord.LoginFailure("token-secret"), 1, "token"),
+        (discord.NotFound(SimpleNamespace(status=404, reason="x"), "x"), 1, "頻道"),
+        (OSError("offline"), 1, "連線"),
+    ],
+)
+def test_discord_check(project, capsys, monkeypatch, error, code, text):
+    with (project / ".env").open("a", encoding="utf-8") as file:
+        file.write(DISCORD_ENV)
+
+    async def lookup(secrets):
+        if error:
+            raise error
+        return "prints"
+
+    monkeypatch.setattr(check, "_lookup_channel", lookup)
+    assert cli.main(["check"]) == code
+    out = capsys.readouterr().out
+    assert text in out and "token-secret" not in out

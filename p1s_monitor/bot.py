@@ -1,0 +1,190 @@
+"""Discord 收發：通知、按鈕與指令。"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from typing import Protocol
+
+import discord
+from discord import app_commands
+
+from .config import Secrets
+from .control import PAUSE_TEXT, PauseResult
+from .messages import Notice
+
+log = logging.getLogger(__name__)
+
+FIRST_RETRY_S = 2
+MAX_RETRY_S = 60
+LATE_S = 60
+
+
+class BotActions(Protocol):
+    async def pause(self, job_id: str | None) -> PauseResult: ...
+    def ignore(self, job_id: str) -> bool: ...
+    def status(self) -> Notice: ...
+    def snapshot(self) -> Notice: ...
+
+
+class Outbox:
+    """依序送出通知。重要通知會重試到成功，過期的定時截圖直接捨棄。"""
+
+    def __init__(
+        self,
+        deliver: Callable[[Notice], Awaitable[None]],
+        clock: Callable[[], float],
+        snapshot_ttl_s: float,
+    ) -> None:
+        self._deliver, self._clock, self._ttl = deliver, clock, snapshot_ttl_s
+        self._queue: deque[Notice] = deque()
+        self._added = asyncio.Event()
+
+    def put(self, notice: Notice) -> None:
+        self._queue.append(notice)
+        self._added.set()
+
+    async def run(self) -> None:
+        retry = FIRST_RETRY_S
+        while True:
+            if not self._queue:
+                self._added.clear()
+                await self._added.wait()
+                continue
+            notice = self._queue[0]
+            if not notice.important and self._clock() - notice.created_at > self._ttl:
+                self._queue.popleft()
+                continue
+            try:
+                await self._deliver(notice)
+            except Exception as err:  # 任何送出失敗都不能讓通知停擺
+                if isinstance(err, discord.HTTPException) and err.status in (400, 413):
+                    log.error("Discord 不接受這則通知，已略過：%s", err)
+                else:
+                    log.warning("通知送出失敗，%s 秒後重試：%s", retry, err)
+                    await asyncio.sleep(retry)
+                    retry = min(retry * 2, MAX_RETRY_S)
+                    continue
+            self._queue.popleft()
+            retry = FIRST_RETRY_S
+
+
+class PauseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"p1s:pause:(?P<job>[\w-]+)"):
+    """編號寫在 custom_id，因此程式重啟後舊訊息的按鈕仍可使用。"""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        style = discord.ButtonStyle.danger
+        super().__init__(discord.ui.Button(label="暫停列印", style=style, custom_id=f"p1s:pause:{job_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["job"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.handle_pause(interaction, self.job_id)
+
+
+class IgnoreButton(discord.ui.DynamicItem[discord.ui.Button], template=r"p1s:ignore:(?P<job>[\w-]+)"):
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        style = discord.ButtonStyle.secondary
+        super().__init__(discord.ui.Button(label="忽略", style=style, custom_id=f"p1s:ignore:{job_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["job"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.handle_ignore(interaction, self.job_id)
+
+
+def _attachment(notice: Notice) -> dict:
+    return {"file": discord.File(io.BytesIO(notice.jpeg), "p1s.jpg")} if notice.jpeg else {}
+
+
+class MonitorBot(discord.Client):
+    def __init__(self, secrets: Secrets, actions: BotActions) -> None:
+        super().__init__(intents=discord.Intents.default(), allowed_mentions=discord.AllowedMentions.none())
+        self._channel_id = secrets.channel_id
+        self._users = secrets.allowed_user_ids
+        self.actions = actions
+        self.tree = app_commands.CommandTree(self)
+        self.add_dynamic_items(PauseButton, IgnoreButton)
+
+        @self.tree.command(name="status", description="查看列印狀態、溫度與監控是否正常")
+        async def status(interaction: discord.Interaction) -> None:
+            await self.handle_status(interaction)
+
+        @self.tree.command(name="snapshot", description="立即傳送鏡頭畫面")
+        async def snapshot(interaction: discord.Interaction) -> None:
+            await self.handle_snapshot(interaction)
+
+        @self.tree.command(name="pause", description="暫停目前的列印")
+        async def pause(interaction: discord.Interaction) -> None:
+            await self.handle_pause(interaction, None)
+
+    async def setup_hook(self) -> None:
+        try:
+            channel = await self.fetch_channel(self._channel_id)
+            self.tree.copy_global_to(guild=channel.guild)
+            await self.tree.sync(guild=channel.guild)
+        except (discord.HTTPException, discord.InvalidData, AttributeError) as err:
+            log.error("無法註冊指令，請確認頻道 ID 與機器人權限：%s", err)
+
+    async def deliver(self, notice: Notice) -> None:
+        await self.wait_until_ready()
+        channel = self.get_channel(self._channel_id) or await self.fetch_channel(self._channel_id)
+        text, options = notice.text, _attachment(notice)
+        if time.time() - notice.created_at > LATE_S:
+            text += "\n（延遲送達，發生於 " + time.strftime("%H:%M:%S", time.localtime(notice.created_at)) + "）"
+        mentions = discord.AllowedMentions.none()
+        if notice.mention:
+            text = f"<@{self._users[0]}>\n{text}"
+            mentions = discord.AllowedMentions(
+                everyone=False, roles=False, users=[discord.Object(self._users[0])]
+            )
+        if notice.alert_job_id:
+            view = discord.ui.View(timeout=None)
+            view.add_item(PauseButton(notice.alert_job_id))
+            view.add_item(IgnoreButton(notice.alert_job_id))
+            options["view"] = view
+        await channel.send(text, allowed_mentions=mentions, **options)
+
+    async def _allowed(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id in self._users:
+            return True
+        await interaction.response.send_message("你沒有使用這個機器人的權限", ephemeral=True)
+        return False
+
+    async def handle_pause(self, interaction: discord.Interaction, job_id: str | None) -> None:
+        if not await self._allowed(interaction):
+            return
+        await interaction.response.defer(thinking=True)  # 等印表機確認會超過 Discord 的 3 秒限制
+        result = await self.actions.pause(job_id)
+        icon = "✅" if result is PauseResult.PAUSED else "ℹ️" if result is PauseResult.ALREADY_PAUSED else "⚠️"
+        await interaction.followup.send(f"{icon} {PAUSE_TEXT[result]}")
+
+    async def handle_ignore(self, interaction: discord.Interaction, job_id: str) -> None:
+        if not await self._allowed(interaction):
+            return
+        done = self.actions.ignore(job_id)
+        text = "🔕 已忽略，暫時不再提醒這次列印的炒麵警報" if done else PAUSE_TEXT[PauseResult.EXPIRED]
+        await interaction.response.send_message(text)
+
+    async def handle_status(self, interaction: discord.Interaction) -> None:
+        await self._reply(interaction, self.actions.status)
+
+    async def handle_snapshot(self, interaction: discord.Interaction) -> None:
+        await self._reply(interaction, self.actions.snapshot)
+
+    async def _reply(self, interaction: discord.Interaction, build: Callable[[], Notice]) -> None:
+        if not await self._allowed(interaction):
+            return
+        await interaction.response.defer(thinking=True)
+        notice = build()
+        await interaction.followup.send(notice.text, **_attachment(notice))
