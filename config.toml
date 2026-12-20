@@ -1,0 +1,12 @@
+# 列印中每隔幾分鐘傳送一次截圖
+snapshot_interval_min = 15
+# 炒麵偵測靈敏度：數字越大越敏感
+sensitivity = 1.0
+# 沒有回應警報時，隔幾分鐘再提醒
+realert_min = 10
+# 按下「忽略」後安靜幾分鐘
+ignore_min = 30
+# 警報圖片保留天數
+retention_days = 14
+# 畫面平均亮度（0–255）低於此值時視為過暗
+dark_threshold = 25
