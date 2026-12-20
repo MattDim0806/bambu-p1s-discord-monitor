@@ -65,7 +65,7 @@ def check_printer(cfg: Config) -> CheckResult:
             name,
             True,
             f"{status.gcode_state}，進度 {status.percent}%，"
-            f"噴嘴 {status.nozzle:g}/{status.nozzle_target:g}°C，熱床 {status.bed:g}/{status.bed_target:g}°C",
+            f"噴嘴 {status.nozzle:.0f}/{status.nozzle_target:.0f}°C，熱床 {status.bed:.0f}/{status.bed_target:.0f}°C",
         )
     if seen.get("link") is Link.AUTH_FAILED:
         return CheckResult(name, False, "登入遭拒，請確認存取碼")

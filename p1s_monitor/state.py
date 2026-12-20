@@ -56,7 +56,7 @@ class StateMerger:
                     self._values[key] = convert(data[key])
                 except (TypeError, ValueError, OverflowError):
                     pass  # 保留前一個有效值
-        if not self._values.get("gcode_state"):
+        if not self._values.get("gcode_state") or "subtask_name" not in self._values:
             return None
         value = self._values.get
         return PrinterStatus(

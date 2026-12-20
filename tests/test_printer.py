@@ -102,7 +102,7 @@ def test_disconnect_reported(setup):
 
 def test_messages_become_status(setup):
     _, fake, statuses, _ = setup
-    payload = json.dumps({"print": {"gcode_state": "RUNNING"}}).encode()
+    payload = json.dumps({"print": {"gcode_state": "RUNNING", "subtask_name": "a"}}).encode()
     fake.on_message(fake, None, SimpleNamespace(payload=payload))
     assert statuses[0].gcode_state == "RUNNING"
 

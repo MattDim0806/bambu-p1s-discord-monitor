@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from p1s_monitor.state import StateMerger
 
 FULL = {
@@ -62,3 +65,15 @@ def test_numeric_strings_and_bad_values():
     merger.apply(FULL)
     status = merger.apply({"print": {"mc_percent": "50", "layer_num": "x", "bed_temper": None}})
     assert (status.percent, status.layer, status.bed) == (50, 87, 55.1)
+
+
+def test_waits_for_job_name_field():
+    merger = StateMerger()
+    assert merger.apply({"print": {"gcode_state": "RUNNING"}}) is None
+    assert merger.apply({"print": {"subtask_name": ""}}).gcode_state == "RUNNING"
+
+
+def test_real_printer_sample():
+    path = Path(__file__).parent / "fixtures" / "status_sample.json"
+    status = StateMerger().apply(json.loads(path.read_text(encoding="utf-8")))
+    assert (status.gcode_state, status.start_time, status.nozzle) == ("IDLE", "", 24.6875)
