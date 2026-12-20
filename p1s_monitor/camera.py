@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
+PORT = 6000
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 SOCKET_TIMEOUT_S = 30
 FIRST_RETRY_S = 2
@@ -56,7 +57,7 @@ def read_frame(recv: Callable[[int], bytes]) -> bytes:
 class CameraClient:
     """在背景執行緒持續接收，只保留最新一張。"""
 
-    def __init__(self, ip: str, access_code: str, context: ssl.SSLContext, port: int = 6000) -> None:
+    def __init__(self, ip: str, access_code: str, context: ssl.SSLContext, port: int = PORT) -> None:
         self._address = (ip, port)
         self._auth = build_auth_packet(access_code)
         self._context = context
