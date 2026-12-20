@@ -46,7 +46,10 @@ class PushallThrottle:
 
 
 class PrinterClient:
-    """回呼函式會在 MQTT 的背景執行緒中執行。"""
+    """回呼函式會在 MQTT 的背景執行緒中執行。
+
+    每次連線後，要等收到完整狀態才會開始呼叫 on_status。
+    """
 
     def __init__(
         self,
@@ -81,12 +84,17 @@ class PrinterClient:
         self._client.loop_stop()
 
     def send_pause(self) -> bool:
-        if not self._client.is_connected():
-            return False
-        return self._publish(_PAUSE, qos=1)
+        # 使用 QoS 0：QoS 1 未獲確認時，paho 每次重連都會重送，可能暫停到之後的列印。
+        # 是否成功一律以印表機回報的狀態為準。
+        return self._client.is_connected() and self._publish(_PAUSE)
 
-    def _publish(self, payload: dict, qos: int = 0) -> bool:
-        result = self._client.publish(self._request, json.dumps(payload), qos=qos)
+    def refresh(self) -> None:
+        """在頻率限制內重新要求完整狀態。"""
+        if self._client.is_connected() and self._throttle.delay() <= 0:
+            self._request_full_state()
+
+    def _publish(self, payload: dict) -> bool:
+        result = self._client.publish(self._request, json.dumps(payload), qos=0)
         return result.rc == mqtt.MQTT_ERR_SUCCESS
 
     def _connected(self, client, userdata, flags, reason, properties) -> None:
@@ -95,6 +103,7 @@ class PrinterClient:
             log.warning("印表機拒絕連線：%s", reason)
             self._on_link(Link.AUTH_FAILED if auth else Link.DISCONNECTED)
             return
+        self._merger.reset()
         client.subscribe(self._report)
         self._on_link(Link.CONNECTED)
         self._cancel_timer()

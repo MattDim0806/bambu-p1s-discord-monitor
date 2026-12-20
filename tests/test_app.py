@@ -27,7 +27,10 @@ BRIGHT, DARK = image(), image(0)
 
 
 class Printer:
-    pauses = 0
+    pauses = refreshes = 0
+
+    def refresh(self):
+        self.refreshes += 1
 
     def send_pause(self):
         self.pauses += 1
@@ -74,6 +77,7 @@ class World:
             self.config, self.printer, self.camera, self.detector, self.store, self.box, self.clock,
             keep_awake=self.awake.append,
         )
+        self.last = None
         self.monitor.handle_link(Link.CONNECTED)
         self.frame()
 
@@ -81,12 +85,15 @@ class World:
         self.camera.latest = Frame(jpeg, self.clock.now)
 
     def say(self, state, name="benchy", **changes):
-        self.monitor.handle_status(status(state, name, **changes))
+        self.last = status(state, name, **changes)
+        self.monitor.handle_status(self.last)
 
-    def advance(self, seconds, step=1):
+    def advance(self, seconds, step=1, reporting=True):
         for _ in range(int(seconds / step)):
             self.clock.now += step
             self.frame()
+            if reporting and self.last:
+                self.monitor.handle_status(self.last)  # 印表機列印中會持續回報
             self.monitor.tick()
 
     async def analyze(self, count, jpeg=BRIGHT):
@@ -130,9 +137,12 @@ async def test_clock_jump_sends_one_snapshot(world):
 async def test_no_stale_snapshot_while_disconnected(world):
     world.say("RUNNING")
     world.monitor.handle_link(Link.DISCONNECTED)
-    world.advance(16 * 60)
+    world.advance(16 * 60, reporting=False)
     assert world.box.titles()[1:] == ["🚨 **監控異常**：印表機連線"]
     world.monitor.handle_link(Link.CONNECTED)
+    world.advance(100, reporting=False)  # 已連線，但還沒拿到完整狀態
+    assert len(world.box.notices) == 2
+    assert "可能已過時" in world.monitor.status().text
     world.advance(1)
     assert world.box.titles()[2:] == ["🖨️ benchy", "✅ **監控已恢復**：印表機連線"]
 
@@ -141,6 +151,7 @@ async def test_camera_outage_is_reported(world):
     world.say("RUNNING")
     for _ in range(200):
         world.clock.now += 1
+        world.say("RUNNING")
         world.monitor.tick()
     assert world.box.titles()[1:] == ["🚨 **監控異常**：鏡頭"]
 
@@ -282,6 +293,46 @@ async def test_restart_keeps_job_id(world):
     assert await world.monitor.pause(job_id) is PauseResult.ALREADY_PAUSED
 
 
+async def test_silent_printer_is_reported(world):
+    world.say("RUNNING")
+    world.advance(3 * 3600, reporting=False)
+    assert world.box.titles()[1:] == ["🚨 **監控異常**：印表機連線"]
+    assert "沒有收到狀態" in world.box.notices[1].text
+    assert world.printer.refreshes > 0
+    world.advance(1)
+    assert "✅ **監控已恢復**：印表機連線" in world.box.titles()
+
+
+async def test_every_print_warns_when_detection_is_off(tmp_path):
+    world = World(tmp_path, detector=None)
+    for _ in range(2):
+        world.say("IDLE", "")
+        world.say("RUNNING")
+        world.advance(5)
+        world.say("FINISH")
+    assert world.box.titles().count("🚨 **監控異常**：炒麵偵測") == 2
+
+
+async def test_every_dark_print_warns(world):
+    for _ in range(2):
+        world.say("IDLE", "")
+        world.say("RUNNING")
+        world.advance(5)
+        assert world.box.titles()[-1] == "🟢 **開始列印**"  # 先分析才知道這次是否過暗
+        await world.analyze(2, DARK)
+        world.monitor.tick()
+        assert world.box.titles()[-1] == "🚨 **監控異常**：畫面亮度"
+        world.say("FINISH")
+
+
+async def test_pause_after_link_loss_does_not_use_old_state(world):
+    world.say("RUNNING")
+    world.say("PAUSE")
+    world.monitor.handle_link(Link.DISCONNECTED)
+    world.monitor.handle_link(Link.CONNECTED)
+    assert await world.monitor.pause(world.monitor.tracker.job.id) is PauseResult.OFFLINE
+
+
 async def test_unwritable_state_does_not_stop_notices(world, monkeypatch):
     def fail(saved):
         raise PermissionError("locked")
@@ -345,7 +396,7 @@ def test_logs_redact_secrets(tmp_path):
     root = logging.getLogger()
     before = root.handlers[:], root.level
     try:
-        setup_logging(tmp_path, SECRETS)
+        setup_logging(tmp_path).hide(SECRETS)
         try:
             raise RuntimeError("token-secret in traceback")
         except RuntimeError:

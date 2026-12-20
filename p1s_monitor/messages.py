@@ -87,6 +87,8 @@ def _notice(lines: list[str], now: float, frame: Frame | None, mention: bool, im
 def event_notice(event: Event, frame: Frame | None, now: float) -> Notice:
     title, mention = _EVENTS[event.kind]
     status, job = event.status, event.job
+    if event.kind is EventKind.ADOPTED and status.gcode_state == "PAUSE":
+        title, mention = "👀 **已接手監控，列印目前已暫停**", True
     lines = [title, _name(job.name or status.job_name)]
     if event.kind in (EventKind.STARTED, EventKind.ADOPTED):
         lines.append(f"預估剩餘 {_duration(status.remaining_min)}")
@@ -118,7 +120,9 @@ def snapshot_notice(frame: Frame | None, now: float) -> Notice:
     return _notice(["📷 目前畫面"], now, frame, False, False)
 
 
-def status_text(status: PrinterStatus | None, health: dict[str, str], now: float) -> str:
+def status_text(
+    status: PrinterStatus | None, health: dict[str, str], now: float, verified: bool = True
+) -> str:
     if status is None:
         lines = ["尚未收到印表機狀態"]
     else:
@@ -129,6 +133,8 @@ def status_text(status: PrinterStatus | None, health: dict[str, str], now: float
                 f"{_progress(status)} ・ 剩餘 {_duration(status.remaining_min)}",
             ]
         lines.append(_temperatures(status))
+        if not verified:
+            lines.append("⚠️ 以上是最後收到的狀態，可能已過時")
         if status.print_error:
             lines.append(f"錯誤碼 {status.print_error & 0xFFFFFFFF:08X}")
     lines += [f"{name}：{state}" for name, state in health.items()]
@@ -142,6 +148,6 @@ def health_notice(change: HealthChange, now: float) -> Notice:
 
 
 def status_notice(
-    status: PrinterStatus | None, health: dict[str, str], frame: Frame | None, now: float
+    status: PrinterStatus | None, health: dict[str, str], frame: Frame | None, now: float, verified: bool
 ) -> Notice:
-    return _notice([status_text(status, health, now)], now, frame, False, False)
+    return _notice([status_text(status, health, now, verified)], now, frame, False, False)

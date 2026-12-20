@@ -24,7 +24,7 @@ PAUSE_TEXT = {
     PauseResult.UNCONFIRMED: "暫停未確認，請到印表機上處理",
     PauseResult.EXPIRED: "此警報已過期",
     PauseResult.NOT_PRINTING: "目前沒有進行中的列印",
-    PauseResult.OFFLINE: "無法連線到印表機，沒有送出暫停，請到印表機上處理",
+    PauseResult.OFFLINE: "目前無法確認印表機狀態，沒有送出暫停，請到印表機上處理",
 }
 
 
@@ -35,34 +35,43 @@ class PauseController:
         self._send, self._timeout = send, timeout
         self._state = ""
         self._job_id: str | None = None
+        self._synced = False  # 狀態是否為這次連線取得，斷線前的狀態不可信
         self._changed = asyncio.Event()
         self._running: asyncio.Task[PauseResult] | None = None
 
     def on_status(self, status: PrinterStatus, job_id: str | None) -> None:
-        self._state, self._job_id = status.gcode_state, job_id
+        self._state, self._job_id, self._synced = status.gcode_state, job_id, True
         self._changed.set()
 
+    def lose_sync(self) -> None:
+        self._synced = False
+
     async def pause(self, job_id: str | None) -> PauseResult:
-        if job_id is not None and job_id != self._job_id:
-            return PauseResult.EXPIRED
-        if self._job_id is None:
-            return PauseResult.NOT_PRINTING
-        if self._state == "PAUSE":
-            return PauseResult.ALREADY_PAUSED
+        if self._synced:
+            if job_id is not None and job_id != self._job_id:
+                return PauseResult.EXPIRED
+            if self._job_id is None:
+                return PauseResult.NOT_PRINTING
+            if self._state == "PAUSE":
+                return PauseResult.ALREADY_PAUSED
+        elif job_id is not None:
+            return PauseResult.OFFLINE  # 無法確認按鈕對應的列印是否還在進行
         if self._running is None or self._running.done():
-            self._running = asyncio.create_task(self._pause(self._job_id))
+            self._running = asyncio.create_task(self._pause(self._job_id if self._synced else None))
         return await asyncio.shield(self._running)
 
-    async def _pause(self, job_id: str) -> PauseResult:
+    async def _pause(self, job_id: str | None) -> PauseResult:
+        """job_id 為 None 表示送出時還不知道正在印哪一件。"""
         if not self._send():
             return PauseResult.OFFLINE
         try:
             async with asyncio.timeout(self._timeout):
                 while True:
-                    if self._job_id != job_id:
-                        return PauseResult.NOT_PRINTING
-                    if self._state == "PAUSE":
-                        return PauseResult.PAUSED
+                    if self._synced:
+                        if self._job_id is None or job_id not in (None, self._job_id):
+                            return PauseResult.NOT_PRINTING
+                        if self._state == "PAUSE":
+                            return PauseResult.PAUSED
                     self._changed.clear()
                     await self._changed.wait()
         except TimeoutError:

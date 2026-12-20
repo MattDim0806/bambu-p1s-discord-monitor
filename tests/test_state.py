@@ -67,10 +67,19 @@ def test_numeric_strings_and_bad_values():
     assert (status.percent, status.layer, status.bed) == (50, 87, 55.1)
 
 
-def test_waits_for_job_name_field():
+def test_waits_for_full_report():
     merger = StateMerger()
-    assert merger.apply({"print": {"gcode_state": "RUNNING"}}) is None
-    assert merger.apply({"print": {"subtask_name": ""}}).gcode_state == "RUNNING"
+    partial = {k: v for k, v in FULL["print"].items() if k != "nozzle_temper"}
+    assert merger.apply({"print": partial}) is None
+    assert merger.apply({"print": {"nozzle_temper": 200}}).nozzle == 200
+
+
+def test_reset_requires_full_report_again():
+    merger = StateMerger()
+    merger.apply(FULL)
+    merger.reset()
+    assert merger.apply({"print": {"mc_percent": 43}}) is None
+    assert merger.apply(FULL).percent == 42
 
 
 def test_real_printer_sample():

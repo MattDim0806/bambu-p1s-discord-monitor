@@ -50,7 +50,6 @@ async def test_old_job_expired():
 async def test_not_printing():
     control, printer = controller("IDLE", None)
     assert await control.pause(None) is PauseResult.NOT_PRINTING
-    assert await PauseController(printer).pause(None) is PauseResult.NOT_PRINTING
     assert printer.sent == 0
 
 
@@ -94,3 +93,29 @@ def test_texts():
     assert PAUSE_TEXT[PauseResult.EXPIRED] == "此警報已過期"
     assert PAUSE_TEXT[PauseResult.UNCONFIRMED] == "暫停未確認，請到印表機上處理"
     assert PAUSE_TEXT[PauseResult.PAUSED] == "已暫停列印"
+
+
+async def test_unverified_state_is_never_used_as_an_answer():
+    control, printer = controller("PAUSE")
+    control.lose_sync()
+    assert await control.pause("job1") is PauseResult.OFFLINE
+    assert printer.sent == 0
+    # /pause 仍會送出，但舊的「已暫停」不能當成確認
+    assert await control.pause(None) is PauseResult.UNCONFIRMED
+    assert printer.sent == 1
+
+
+async def test_never_synced():
+    printer = Printer(online=False)
+    control = PauseController(printer, 0.05)
+    assert await control.pause(None) is PauseResult.OFFLINE
+    assert await control.pause("job1") is PauseResult.OFFLINE
+
+
+async def test_unverified_pause_confirmed_by_new_state():
+    control, _ = controller("RUNNING", timeout=5)
+    control.lose_sync()
+    task = asyncio.create_task(control.pause(None))
+    await asyncio.sleep(0.01)
+    control.on_status(status("PAUSE"), "job1")
+    assert await task is PauseResult.PAUSED

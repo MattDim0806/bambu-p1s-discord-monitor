@@ -12,7 +12,13 @@ FRAME = Frame(b"jpeg", NOW - 5)
 
 
 def event(kind, adopted=False, **changes):
-    return Event(kind, Job("id", "benchy", "", NOW - 3900, "RUNNING", adopted), status(name="benchy", **changes))
+    return Event(
+        kind, Job("id", "benchy", "", NOW - 3900, "RUNNING", adopted), status(**({"name": "benchy"} | _state(changes)))
+    )
+
+
+def _state(changes):
+    return {"state" if key == "gcode_state" else key: value for key, value in changes.items()}
 
 
 @pytest.mark.parametrize(
@@ -86,3 +92,14 @@ def test_status_text():
     assert "尚未收到" in status_text(None, {}, NOW)
     idle = status_text(status("IDLE", ""), {}, NOW)
     assert "閒置" in idle and "噴嘴" in idle and "87/210" not in idle
+
+
+def test_adopting_paused_print_says_so():
+    paused = event_notice(event(EventKind.ADOPTED, gcode_state="PAUSE"), FRAME, NOW)
+    assert paused.mention and "已暫停" in paused.text
+    assert "已暫停" not in event_notice(event(EventKind.ADOPTED), FRAME, NOW).text
+
+
+def test_unverified_status_is_labelled():
+    assert "可能已過時" in status_text(status(), {}, NOW, verified=False)
+    assert "可能已過時" not in status_text(status(), {}, NOW)

@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 
 ANALYZE_EVERY_S = 10
 SAVE_EVERY_S = 300
+SILENT_AFTER_S = 60  # 列印中超過這段時間沒有任何回報，就不再相信手上的狀態
 PURGE_EVERY_S = 86400
 DELIVER_TIMEOUT_S = 60
 DRAW_MIN_CONF = 0.2
@@ -75,8 +76,11 @@ class InstanceLock:
 
 
 class _RedactingFormatter(logging.Formatter):
-    def __init__(self, secrets: Secrets) -> None:
+    def __init__(self) -> None:
         super().__init__("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        self._hidden: list[str] = []
+
+    def hide(self, secrets: Secrets) -> None:
         self._hidden = [value for value in (secrets.access_code, secrets.discord_token) if value]
 
     def format(self, record: logging.LogRecord) -> str:
@@ -86,7 +90,8 @@ class _RedactingFormatter(logging.Formatter):
         return text
 
 
-def setup_logging(data_dir: Path, secrets: Secrets) -> None:
+def setup_logging(data_dir: Path) -> _RedactingFormatter:
+    """在讀取設定之前呼叫，設定錯誤才留得下記錄；讀到設定後再以 hide() 登記機密。"""
     path = data_dir / "logs" / "monitor.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     handlers: list[logging.Handler] = [
@@ -96,9 +101,11 @@ def setup_logging(data_dir: Path, secrets: Secrets) -> None:
         handlers.append(logging.StreamHandler())
     root = logging.getLogger()
     root.setLevel(logging.INFO)
+    formatter = _RedactingFormatter()
     for handler in handlers:
-        handler.setFormatter(_RedactingFormatter(secrets))
+        handler.setFormatter(formatter)
         root.addHandler(handler)
+    return formatter
 
 
 async def retry_forever(
@@ -140,14 +147,16 @@ class Monitor:
         settings = cfg.settings
         saved = store.load()
         self._settings, self._store, self._outbox, self._clock = settings, store, outbox, clock
-        self._camera, self._detector, self._keep_awake = camera, detector, keep_awake
+        self._printer, self._camera, self._detector = printer, camera, detector
+        self._keep_awake = keep_awake
         self.tracker = JobTracker(saved.job, clock, lambda: uuid.uuid4().hex[:12])
         self._alarm = AlarmEvaluator(settings.sensitivity, saved.baseline)
         self._policy = AlertPolicy(settings.realert_min * 60, settings.ignore_min * 60, clock)
         self._control = PauseController(printer.send_pause)
         self._health = HealthMonitor(clock)
         self._status: PrinterStatus | None = None
-        self._connected = False
+        self._connected = self._synced = False
+        self._reported_at = 0.0
         self._awake = self._dark = False
         self._analyzed_at: float | None = None
         self._next_snapshot = 0.0
@@ -166,13 +175,23 @@ class Monitor:
 
     def handle_link(self, link: Link) -> None:
         self._connected = link is Link.CONNECTED
+        self._synced = False
+        self._control.lose_sync()
         if link is Link.AUTH_FAILED:
             self._health.set(PRINTER, False, "存取碼錯誤，請更新 .env 後重新啟動", immediate=True)
         else:
-            self._health.set(PRINTER, self._connected, "" if self._connected else "連線中斷")
+            detail = "已連線，等待印表機回報狀態" if self._connected else "連線中斷"
+            self._health.set(PRINTER, False, detail)
+
+    @property
+    def _verified(self) -> bool:
+        """手上的狀態是否仍可代表印表機現況。閒置時印表機可能不常回報，因此只在列印中檢查。"""
+        silent = self.tracker.job and self._clock() - self._reported_at > SILENT_AFTER_S
+        return self._connected and self._synced and not silent
 
     def handle_status(self, status: PrinterStatus) -> None:
-        self._status = status
+        self._status, self._synced, self._reported_at = status, True, self._clock()
+        self._health.set(PRINTER, True)
         before = self.tracker.job
         events = self.tracker.update(status)
         job = self.tracker.job
@@ -183,6 +202,9 @@ class Monitor:
             if event.kind in (EventKind.STARTED, EventKind.ADOPTED):
                 self._alarm.new_job()
                 self._next_snapshot = now + self._snapshot_every
+                self._health.rearm()
+                self._health.forget(BRIGHTNESS)  # 由這次列印的第一張畫面重新判斷
+                self._dark = False
             self._outbox.put(event_notice(event, self._camera.latest, now))
         if bool(job) != self._awake:
             self._awake = bool(job)
@@ -199,8 +221,11 @@ class Monitor:
     def tick(self) -> None:
         now = self._clock()
         self._health.set(CAMERA, self._fresh_frame() is not None, "沒有收到畫面")
+        if self._connected and not self._verified:
+            self._health.set(PRINTER, False, "已連線，但沒有收到狀態")
+            self._printer.refresh()
         if (
-            self._connected
+            self._verified
             and self.tracker.job
             and is_printing(self._status)
             and now >= self._next_snapshot
@@ -282,7 +307,9 @@ class Monitor:
         return True
 
     def status(self) -> Notice:
-        return status_notice(self._status, self._health.summary(), self._camera.latest, self._clock())
+        return status_notice(
+            self._status, self._health.summary(), self._camera.latest, self._clock(), self._verified
+        )
 
     def snapshot(self) -> Notice:
         return snapshot_notice(self._camera.latest, self._clock())

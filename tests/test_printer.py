@@ -1,14 +1,19 @@
 import json
+import struct
+import time
 from types import SimpleNamespace
 
 import pytest
 from paho.mqtt.enums import CallbackAPIVersion
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
+from test_state import FULL
+from tls_helper import SERIAL, TlsServer, make_certs
 
 from p1s_monitor import printer
 from p1s_monitor.config import Secrets
 from p1s_monitor.printer import Link, PrinterClient, PushallThrottle
+from p1s_monitor.tls import make_context
 
 SECRETS = Secrets("192.0.2.10", "SERIAL1", "code", "", 0, ())
 
@@ -102,9 +107,36 @@ def test_disconnect_reported(setup):
 
 def test_messages_become_status(setup):
     _, fake, statuses, _ = setup
-    payload = json.dumps({"print": {"gcode_state": "RUNNING", "subtask_name": "a"}}).encode()
-    fake.on_message(fake, None, SimpleNamespace(payload=payload))
+    report(fake, FULL)
     assert statuses[0].gcode_state == "RUNNING"
+
+
+def report(fake, content):
+    fake.on_message(fake, None, SimpleNamespace(payload=json.dumps(content).encode()))
+
+
+def test_changes_are_withheld_until_full_state_after_reconnect(setup):
+    _, fake, statuses, _ = setup
+    connect(fake)
+    report(fake, FULL)
+    fake.on_disconnect(fake, None, None, None, None)
+    connect(fake)
+    report(fake, {"print": {"mc_percent": 43}})
+    assert len(statuses) == 1
+    report(fake, FULL)
+    assert len(statuses) == 2
+
+
+def test_refresh_respects_throttle(setup, monkeypatch):
+    client, fake, _, _ = setup
+    client.refresh()
+    assert fake.published == []
+    connect(fake)
+    client.refresh()
+    assert len(fake.published) == 1
+    client._throttle._last -= 301
+    client.refresh()
+    assert len(fake.published) == 2
 
 
 def test_malformed_json_is_ignored(setup):
@@ -120,7 +152,7 @@ def test_pause_payload(setup):
     fake.published.clear()
     assert client.send_pause() is True
     topic, payload, qos = fake.published[0]
-    assert (topic, qos) == ("device/SERIAL1/request", 1)
+    assert (topic, qos) == ("device/SERIAL1/request", 0)
     assert payload["print"]["command"] == "pause"
     assert payload["print"]["param"] == ""
 
@@ -140,3 +172,69 @@ def test_pushall_throttle():
     assert throttle.delay() == 200
     now[0] += 201
     assert throttle.delay() == 0
+
+
+class Broker:
+    """極簡 MQTT 伺服器：接受登入與訂閱，但從不確認收到的訊息。"""
+
+    def __init__(self):
+        self.published = []
+
+    def __call__(self, conn):
+        self.published.append([])
+        while True:
+            kind = self._read(conn, 1)[0]
+            size = shift = 0
+            while True:
+                byte = self._read(conn, 1)[0]
+                size |= (byte & 127) << shift
+                shift += 7
+                if byte < 128:
+                    break
+            body = self._read(conn, size)
+            if kind >> 4 == 1:
+                conn.sendall(bytes([0x20, 2, 0, 0]))
+            elif kind >> 4 == 8:
+                conn.sendall(bytes([0x90, 3]) + body[:2] + b"\0")
+            elif kind >> 4 == 3:
+                topic = struct.unpack(">H", body[:2])[0]
+                payload = body[2 + topic + (2 if kind & 6 else 0):]
+                self.published[-1].append(next(iter(json.loads(payload).values()))["command"])
+                if self.published[-1][-1] == "pause":
+                    return  # 收到暫停後立刻斷線
+
+    @staticmethod
+    def _read(conn, size):
+        data = b""
+        while len(data) < size:
+            chunk = conn.recv(size - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+
+def test_pause_is_never_resent_after_reconnect(tmp_path, monkeypatch):
+    ca, server = make_certs(tmp_path)
+    broker = Broker()
+    with TlsServer(server, broker, broker) as srv:
+        monkeypatch.setattr(printer, "PORT", srv.port)
+        links = []
+        secrets = Secrets("127.0.0.1", SERIAL, "code", "", 0, ())
+        client = PrinterClient(secrets, make_context(SERIAL, ca), lambda s: None, links.append)
+        client._client.reconnect_delay_set(0.05, 0.05)
+        client.start()
+        wait_for(lambda: links.count(Link.CONNECTED) == 1)
+        assert client.send_pause()
+        wait_for(lambda: links.count(Link.CONNECTED) == 2)
+        time.sleep(0.3)
+        client.stop()
+    assert broker.published[0].count("pause") == 1
+    assert "pause" not in broker.published[1]
+
+
+def wait_for(condition):
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline, "逾時"
+        time.sleep(0.01)

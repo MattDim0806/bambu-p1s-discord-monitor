@@ -16,6 +16,8 @@ from .check import run_checks
 from .config import ConfigError, load_config
 from .detector import Detector, InstallError, draw, install_model, model_path
 
+log = logging.getLogger(__name__)
+
 
 def _confirm(text: str) -> bool:
     print(text)
@@ -41,17 +43,28 @@ def _detect(image: Path, data_dir: Path) -> int:
 
 
 def _run() -> int:
-    cfg = load_config(Path.cwd())
-    with InstanceLock(cfg.data_dir / "monitor.lock"):
-        setup_logging(cfg.data_dir, cfg.secrets)
-        try:
+    """自動啟動時沒有主控台，因此所有失敗原因都要寫進記錄檔。"""
+    root = Path.cwd()
+    formatter = setup_logging(root / "data")
+    try:
+        cfg = load_config(root)
+        formatter.hide(cfg.secrets)
+        with InstanceLock(cfg.data_dir / "monitor.lock"):
             asyncio.run(run(cfg))
-        except KeyboardInterrupt:
-            print("已停止監控")
-        except discord.LoginFailure:
-            logging.getLogger(__name__).error("Discord 登入失敗，請確認 DISCORD_TOKEN")
-            print("Discord 登入失敗，請確認 .env 的 token", file=sys.stderr)
-            return 2
+    except KeyboardInterrupt:
+        log.info("已停止監控")
+    except ConfigError as err:
+        log.error("設定錯誤：%s", err)
+        return 2
+    except discord.LoginFailure:
+        log.error("Discord 登入失敗，請確認 .env 的 DISCORD_TOKEN")
+        return 2
+    except AlreadyRunning as err:
+        log.error("%s", err)
+        return 3
+    except Exception:
+        log.exception("監控程式意外停止")
+        return 1
     return 0
 
 
@@ -77,9 +90,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"模型已就緒：{install_model(data_dir, _confirm)}")
             return 0
         return _detect(args.image, data_dir)
-    except AlreadyRunning as err:
-        print(err, file=sys.stderr)
-        return 3
     except (ConfigError, InstallError, ValueError, OSError) as err:
         print(err, file=sys.stderr)
         return 2

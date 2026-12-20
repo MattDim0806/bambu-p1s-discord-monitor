@@ -40,6 +40,14 @@ class HealthMonitor:
         if immediate or not item.immediate:
             item.detail, item.immediate = detail, immediate
 
+    def rearm(self) -> None:
+        """新的列印開始時呼叫：仍未恢復的異常要再通知一次。"""
+        for item in self._components.values():
+            item.notified = item.notified and item.ok
+
+    def forget(self, component: str) -> None:
+        self._components.pop(component, None)
+
     def poll(self, job_active: bool) -> list[HealthChange]:
         changes = []
         for name, item in self._components.items():

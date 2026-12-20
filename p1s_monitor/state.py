@@ -38,13 +38,19 @@ _FIELDS: dict[str, Callable[[Any], Any]] = {
     "bed_target_temper": float,
     "print_error": int,
 }
+# 並非每個韌體都會回報這兩項
+_REQUIRED = _FIELDS.keys() - {"gcode_start_time", "gcode_file"}
 
 
 class StateMerger:
-    """P1 系列只回報有變動的欄位，所以要逐筆累積。"""
+    """P1 系列只回報有變動的欄位，所以要逐筆累積；收到過完整狀態後才會輸出。"""
 
     def __init__(self) -> None:
         self._values: dict[str, Any] = {}
+
+    def reset(self) -> None:
+        """斷線期間的變動不會補送，重連後必須重新取得完整狀態。"""
+        self._values.clear()
 
     def apply(self, report: Any) -> PrinterStatus | None:
         data = report.get("print") if isinstance(report, dict) else None
@@ -56,20 +62,20 @@ class StateMerger:
                     self._values[key] = convert(data[key])
                 except (TypeError, ValueError, OverflowError):
                     pass  # 保留前一個有效值
-        if not self._values.get("gcode_state") or "subtask_name" not in self._values:
+        if not _REQUIRED <= self._values.keys():
             return None
         value = self._values.get
         return PrinterStatus(
             gcode_state=value("gcode_state"),
             job_name=value("subtask_name") or value("gcode_file", ""),
             start_time=value("gcode_start_time", ""),
-            percent=value("mc_percent", 0),
-            layer=value("layer_num", 0),
-            total_layers=value("total_layer_num", 0),
-            remaining_min=value("mc_remaining_time", 0),
-            nozzle=value("nozzle_temper", 0.0),
-            nozzle_target=value("nozzle_target_temper", 0.0),
-            bed=value("bed_temper", 0.0),
-            bed_target=value("bed_target_temper", 0.0),
-            print_error=value("print_error", 0),
+            percent=value("mc_percent"),
+            layer=value("layer_num"),
+            total_layers=value("total_layer_num"),
+            remaining_min=value("mc_remaining_time"),
+            nozzle=value("nozzle_temper"),
+            nozzle_target=value("nozzle_target_temper"),
+            bed=value("bed_temper"),
+            bed_target=value("bed_target_temper"),
+            print_error=value("print_error"),
         )
