@@ -9,6 +9,7 @@ from discord.utils import escape_markdown, escape_mentions
 
 from .camera import Frame
 from .events import ACTIVE, Event, EventKind
+from .health import HealthChange
 from .state import PrinterStatus
 
 STALE_FRAME_S = 30
@@ -132,3 +133,9 @@ def status_text(status: PrinterStatus | None, health: dict[str, str], now: float
             lines.append(f"錯誤碼 {status.print_error & 0xFFFFFFFF:08X}")
     lines += [f"{name}：{state}" for name, state in health.items()]
     return "\n".join(lines)[:MAX_TEXT]
+
+
+def health_notice(change: HealthChange, now: float) -> Notice:
+    if change.ok:
+        return Notice(f"✅ **監控已恢復**：{change.component}", False, True, now)
+    return Notice(f"🚨 **監控異常**：{change.component}\n{change.detail}", True, True, now)
