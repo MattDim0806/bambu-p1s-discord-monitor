@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import logging
 import sys
 import time
 from pathlib import Path
 
+import discord
+
+from .app import AlreadyRunning, InstanceLock, run, setup_logging
 from .check import run_checks
 from .config import ConfigError, load_config
 from .detector import Detector, InstallError, draw, install_model, model_path
@@ -35,12 +40,28 @@ def _detect(image: Path, data_dir: Path) -> int:
     return 0
 
 
+def _run() -> int:
+    cfg = load_config(Path.cwd())
+    with InstanceLock(cfg.data_dir / "monitor.lock"):
+        setup_logging(cfg.data_dir, cfg.secrets)
+        try:
+            asyncio.run(run(cfg))
+        except KeyboardInterrupt:
+            print("已停止監控")
+        except discord.LoginFailure:
+            logging.getLogger(__name__).error("Discord 登入失敗，請確認 DISCORD_TOKEN")
+            print("Discord 登入失敗，請確認 .env 的 token", file=sys.stderr)
+            return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="p1s_monitor")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("run", help="開始監控")
     commands.add_parser("check", help="測試各項連線（只讀取）")
     commands.add_parser("install-model", help="下載炒麵偵測模型")
     detect = commands.add_parser("detect", help="用一張照片測試炒麵偵測")
@@ -48,12 +69,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     data_dir = Path.cwd() / "data"
     try:
+        if args.command == "run":
+            return _run()
         if args.command == "check":
             return run_checks(load_config(Path.cwd(), require_discord=False))
         if args.command == "install-model":
             print(f"模型已就緒：{install_model(data_dir, _confirm)}")
             return 0
         return _detect(args.image, data_dir)
+    except AlreadyRunning as err:
+        print(err, file=sys.stderr)
+        return 3
     except (ConfigError, InstallError, ValueError, OSError) as err:
         print(err, file=sys.stderr)
         return 2

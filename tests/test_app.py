@@ -1,0 +1,368 @@
+import asyncio
+import logging
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from helpers import Clock, status
+
+from p1s_monitor import app
+from p1s_monitor.app import AlreadyRunning, InstanceLock, Monitor, retry_forever, setup_logging
+from p1s_monitor.camera import Frame
+from p1s_monitor.config import Config, Secrets, Settings
+from p1s_monitor.control import PauseResult
+from p1s_monitor.detector import Detection
+from p1s_monitor.printer import Link
+from p1s_monitor.store import Store
+
+SECRETS = Secrets("192.0.2.10", "SERIAL1", "code-secret", "token-secret", 99, (1,))
+
+
+def image(value=128):
+    return cv2.imencode(".jpg", np.full((72, 128, 3), value, np.uint8))[1].tobytes()
+
+
+BRIGHT, DARK = image(), image(0)
+
+
+class Printer:
+    pauses = 0
+
+    def send_pause(self):
+        self.pauses += 1
+        return True
+
+
+class Camera:
+    latest = None
+
+
+class FakeDetector:
+    def __init__(self):
+        self.calls, self.result, self.error = 0, [], None
+
+    def detect(self, jpeg):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.result
+
+
+class Box:
+    def __init__(self):
+        self.notices = []
+
+    def put(self, notice):
+        self.notices.append(notice)
+
+    def titles(self):
+        return [n.text.splitlines()[0] for n in self.notices]
+
+
+class World:
+    def __init__(self, root, detector="fake"):
+        self.clock, self.box, self.awake = Clock(1_000_000.0), Box(), []
+        self.printer, self.camera = Printer(), Camera()
+        self.detector = FakeDetector() if detector == "fake" else detector
+        self.store = Store(root / "data")
+        self.config = Config(SECRETS, Settings(), root / "data")
+        self.start()
+
+    def start(self):
+        self.monitor = Monitor(
+            self.config, self.printer, self.camera, self.detector, self.store, self.box, self.clock,
+            keep_awake=self.awake.append,
+        )
+        self.monitor.handle_link(Link.CONNECTED)
+        self.frame()
+
+    def frame(self, jpeg=BRIGHT):
+        self.camera.latest = Frame(jpeg, self.clock.now)
+
+    def say(self, state, name="benchy", **changes):
+        self.monitor.handle_status(status(state, name, **changes))
+
+    def advance(self, seconds, step=1):
+        for _ in range(int(seconds / step)):
+            self.clock.now += step
+            self.frame()
+            self.monitor.tick()
+
+    async def analyze(self, count, jpeg=BRIGHT):
+        for _ in range(count):
+            self.clock.now += 10
+            self.frame(jpeg)
+            await self.monitor.analyze_once()
+
+
+@pytest.fixture
+async def world(tmp_path):
+    return World(tmp_path)
+
+
+async def test_full_print_sequence(world):
+    world.say("IDLE", "")
+    world.say("RUNNING")
+    world.advance(31 * 60)
+    world.say("FINISH")
+    world.say("FINISH")
+    world.advance(31 * 60)
+    assert world.box.titles() == ["🟢 **開始列印**", "🖨️ benchy", "🖨️ benchy", "✅ **列印完成**"]
+    assert world.awake == [True, False]
+
+
+async def test_no_snapshot_when_paused(world):
+    world.say("IDLE", "")
+    world.say("RUNNING")
+    world.say("PAUSE")
+    world.advance(40 * 60)
+    assert world.box.titles() == ["🟢 **開始列印**", "⏸️ **列印已暫停**"]
+
+
+async def test_clock_jump_sends_one_snapshot(world):
+    world.say("RUNNING")
+    world.advance(7200, step=7200)
+    world.advance(5)
+    assert world.box.titles().count("🖨️ benchy") == 1
+
+
+async def test_no_stale_snapshot_while_disconnected(world):
+    world.say("RUNNING")
+    world.monitor.handle_link(Link.DISCONNECTED)
+    world.advance(16 * 60)
+    assert world.box.titles()[1:] == ["🚨 **監控異常**：印表機連線"]
+    world.monitor.handle_link(Link.CONNECTED)
+    world.advance(1)
+    assert world.box.titles()[2:] == ["🖨️ benchy", "✅ **監控已恢復**：印表機連線"]
+
+
+async def test_camera_outage_is_reported(world):
+    world.say("RUNNING")
+    for _ in range(200):
+        world.clock.now += 1
+        world.monitor.tick()
+    assert world.box.titles()[1:] == ["🚨 **監控異常**：鏡頭"]
+
+
+async def test_bad_access_code_is_reported_while_idle(world):
+    world.monitor.handle_link(Link.AUTH_FAILED)
+    world.monitor.tick()
+    assert "存取碼" in world.box.notices[0].text
+
+
+async def test_no_analysis_outside_printing(world):
+    for state, layer in (("IDLE", 0), ("PREPARE", 0), ("RUNNING", 0), ("PAUSE", 5)):
+        world.say(state, layer=layer)
+        await world.analyze(1)
+    assert world.detector.calls == 0
+    world.say("RUNNING", layer=5)
+    await world.analyze(1)
+    assert world.detector.calls == 1
+
+
+async def test_stale_or_repeated_frame_not_analyzed(world):
+    world.say("RUNNING")
+    await world.analyze(1)
+    await world.monitor.analyze_once()
+    world.frame()
+    world.clock.now += 31
+    await world.monitor.analyze_once()
+    world.camera.latest = None
+    await world.monitor.analyze_once()
+    assert world.detector.calls == 1
+
+
+async def test_alert_flow(world, tmp_path):
+    world.say("RUNNING")
+    world.detector.result = [Detection(0.9, 10, 10, 60, 60), Detection(0.9, 70, 10, 120, 60)]
+    await world.analyze(29)
+    assert len(world.box.notices) == 1
+    await world.analyze(1)
+    alert = world.box.notices[1]
+    assert "疑似炒麵" in alert.text and alert.jpeg != BRIGHT
+    assert alert.alert_job_id == world.monitor.tracker.job.id
+    assert [p.read_bytes() for p in (tmp_path / "data" / "alerts").iterdir()] == [BRIGHT]
+    await world.analyze(59)
+    assert len(world.box.notices) == 2
+    await world.analyze(1)
+    assert len(world.box.notices) == 3
+    assert world.monitor.ignore(alert.alert_job_id)
+    await world.analyze(179)
+    assert len(world.box.notices) == 3
+    await world.analyze(1)
+    assert len(world.box.notices) == 4
+
+
+async def test_alert_sent_even_if_image_cannot_be_saved(world, monkeypatch):
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(world.store, "save_alert", fail)
+    world.say("RUNNING")
+    world.detector.result = [Detection(0.9, 0, 0, 9, 9)] * 2
+    await world.analyze(30)
+    assert "疑似炒麵" in world.box.notices[-1].text
+
+
+async def test_result_after_job_ended_is_dropped(world, monkeypatch):
+    world.say("RUNNING")
+    world.detector.result = [Detection(0.9, 0, 0, 9, 9)] * 2
+    await world.analyze(29)
+    original = world.detector.detect
+    loop = asyncio.get_running_loop()
+
+    def finish_during_detection(jpeg):
+        asyncio.run_coroutine_threadsafe(async_say(world, "FINISH"), loop).result(5)
+        return original(jpeg)
+
+    monkeypatch.setattr(world.detector, "detect", finish_during_detection)
+    await world.analyze(1)
+    assert world.box.titles()[-1] == "✅ **列印完成**"
+
+
+async def async_say(world, state):
+    world.say(state)
+
+
+async def test_ignore_old_job(world):
+    world.say("RUNNING")
+    assert world.monitor.ignore("old") is False
+
+
+async def test_dark_frames_pause_detection(world):
+    world.say("RUNNING")
+    await world.analyze(3, DARK)
+    world.monitor.tick()
+    world.monitor.tick()
+    assert world.detector.calls == 0
+    assert world.box.titles()[1:] == ["🚨 **監控異常**：畫面亮度"]
+    assert "偵測暫停" in world.monitor.status().text
+    await world.analyze(1, image(28))  # 剛過門檻，仍視為過暗
+    assert world.detector.calls == 0
+    await world.analyze(1)
+    world.monitor.tick()
+    assert world.detector.calls == 1
+    assert world.box.titles()[-1] == "✅ **監控已恢復**：畫面亮度"
+
+
+async def test_detector_failure_keeps_monitoring(world):
+    world.say("RUNNING")
+    world.detector.error = RuntimeError("boom")
+    await world.analyze(3)
+    world.monitor.tick()
+    world.say("FINISH")
+    assert "炒麵偵測已停止" in world.box.notices[1].text
+    assert world.box.titles()[2:] == ["✅ **列印完成**"]
+
+
+async def test_one_broken_frame_is_not_an_outage(world):
+    world.say("RUNNING")
+    await world.analyze(1, b"\xff\xd8broken\xff\xd9")
+    world.monitor.tick()
+    assert len(world.box.notices) == 1
+
+
+async def test_missing_model_is_reported(tmp_path):
+    world = World(tmp_path, detector=None)
+    world.say("RUNNING")
+    await world.analyze(1)
+    world.monitor.tick()
+    assert "炒麵偵測" in world.box.titles()[1] and "install-model" in world.box.notices[1].text
+
+
+async def test_restart_keeps_job_id(world):
+    world.say("RUNNING")
+    job_id = world.monitor.tracker.job.id
+    world.start()
+    world.say("RUNNING")
+    assert world.monitor.tracker.job.id == job_id
+    assert world.box.titles()[-1] == "👀 **已接手監控進行中的列印**"
+    world.say("PAUSE")
+    assert await world.monitor.pause(job_id) is PauseResult.ALREADY_PAUSED
+
+
+async def test_unwritable_state_does_not_stop_notices(world, monkeypatch):
+    def fail(saved):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(world.store, "save", fail)
+    world.say("RUNNING")
+    world.say("FINISH")
+    assert len(world.box.notices) == 2
+
+
+async def test_baseline_saved_periodically(world):
+    world.say("RUNNING")
+    await world.analyze(5)
+    world.advance(301)
+    assert world.store.load().baseline.frames == 7205
+
+
+async def test_status_and_snapshot(world):
+    world.say("RUNNING")
+    notice = world.monitor.status()
+    assert "列印中" in notice.text and "印表機連線：正常" in notice.text and notice.jpeg == BRIGHT
+    assert world.monitor.snapshot().jpeg == BRIGHT
+
+
+def test_second_instance_refused(tmp_path):
+    with InstanceLock(tmp_path / "data" / "lock"):
+        with pytest.raises(AlreadyRunning):
+            with InstanceLock(tmp_path / "data" / "lock"):
+                pass
+    with InstanceLock(tmp_path / "data" / "lock"):
+        pass
+
+
+async def test_start_retries_when_offline():
+    outcomes, delays = [OSError(), TimeoutError(), None], []
+
+    async def start():
+        if error := outcomes.pop(0):
+            raise error
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    await retry_forever(start, (OSError,), sleep)
+    assert outcomes == [] and delays == [2, 4]
+
+
+async def test_bad_token_does_not_retry():
+    calls = []
+
+    async def start():
+        calls.append(1)
+        raise ValueError("bad token")
+
+    with pytest.raises(ValueError):
+        await retry_forever(start, (OSError,))
+    assert calls == [1]
+
+
+def test_logs_redact_secrets(tmp_path):
+    root = logging.getLogger()
+    before = root.handlers[:], root.level
+    try:
+        setup_logging(tmp_path, SECRETS)
+        try:
+            raise RuntimeError("token-secret in traceback")
+        except RuntimeError:
+            logging.getLogger("x").exception("login %s", "code-secret")
+        for handler in root.handlers:
+            handler.flush()
+        text = (tmp_path / "logs" / "monitor.log").read_text(encoding="utf-8")
+    finally:
+        for handler in set(root.handlers) - set(before[0]):
+            root.removeHandler(handler)
+            handler.close()
+        root.setLevel(before[1])
+    assert "RuntimeError" in text
+    assert "token-secret" not in text and "code-secret" not in text
+
+
+def test_only_pause_command_exists():
+    source = "".join(p.read_text(encoding="utf-8") for p in Path(app.__file__).parent.glob("*.py"))
+    for command in ("stop", "resume", "gcode_line", "project_file", "ledctrl"):
+        assert f'"command": "{command}"' not in source

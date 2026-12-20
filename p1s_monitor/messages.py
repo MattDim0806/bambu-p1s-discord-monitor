@@ -139,3 +139,9 @@ def health_notice(change: HealthChange, now: float) -> Notice:
     if change.ok:
         return Notice(f"✅ **監控已恢復**：{change.component}", False, True, now)
     return Notice(f"🚨 **監控異常**：{change.component}\n{change.detail}", True, True, now)
+
+
+def status_notice(
+    status: PrinterStatus | None, health: dict[str, str], frame: Frame | None, now: float
+) -> Notice:
+    return _notice([status_text(status, health, now)], now, frame, False, False)
