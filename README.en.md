@@ -401,7 +401,7 @@ There are several ways to change settings:
 
 - **`/set` in Discord**: takes effect immediately and is written back to `config.toml`.
 - **`/language` in Discord**: changes the language of notifications, buttons, replies and command descriptions. Messages already sent do not change.
-- **Editing `config.toml`**: takes effect after you restart the program. If you use `/set` before restarting, your other edits in the file take effect too.
+- **Editing `config.toml`**: if the file does not exist, run `Copy-Item config.example.toml config.toml` first. Changes take effect after you restart the program. If you use `/set` before restarting, your other edits in the file take effect too.
 
 | Setting | Name in Discord | Default | Range in Discord | Description |
 |---|---|---|---|---|
@@ -414,7 +414,28 @@ There are several ways to change settings:
 | `dark_threshold` | Dark image threshold | `25` | 1–100 | The image counts as too dark when its average brightness (0–255) is below this value |
 | `language` | Use `/language` | `"zh-TW"` | `"zh-TW"`, `"en"` | The language the bot uses in Discord |
 
-Once `config.toml` has been changed, updating with `git pull` may cause a conflict. Back up the file first.
+Without `config.toml` the defaults are used, and the file is created the first time you change a setting in Discord. It stays on your computer, is not part of Git, and is not touched by updates.
+
+### Updating
+
+```powershell
+git pull
+```
+
+```powershell
+.venv\Scripts\python -m pip install -e .
+```
+
+Restart the program afterwards.
+
+If `git pull` says that your changes to `config.toml` would be overwritten, you installed an early version in which this file was still part of Git. You only need to do this once: move your settings aside, update, then move them back:
+
+```powershell
+Copy-Item config.toml config.backup.toml
+git checkout -- config.toml
+git pull
+Move-Item -Force config.backup.toml config.toml
+```
 
 ---
 
@@ -423,13 +444,14 @@ Once `config.toml` has been changed, updating with `git pull` may cause a confli
 | Path | Contents |
 |---|---|
 | `.env` | Secrets for the printer and Discord |
-| `config.toml` | Settings |
+| `config.toml` | Your settings. The defaults are used if it does not exist |
+| `config.example.toml` | Example containing the default settings |
 | `data\logs\monitor.log` | Log file, rotated automatically (about 20 MB at most) |
 | `data\alerts\` | Original frames behind each alert. The number at the end of the file name is the score |
 | `data\models\failure.onnx` | Detection model |
 | `data\check.jpg` | Last image captured by `check` |
 
-`.env` and `data\` are never committed to Git.
+`.env`, `config.toml` and `data\` are never committed to Git.
 
 ---
 

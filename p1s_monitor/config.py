@@ -145,8 +145,10 @@ def update_language(path: Path, code: str) -> Settings:
 
 
 def _update(path: Path, key: str, value: object, line: str) -> Settings:
+    example = path.with_name("config.example.toml")
+    source = path if path.exists() else example  # 第一次修改時由範例檔建立，保留說明
     try:
-        text = path.read_bytes().decode("utf-8-sig") if path.exists() else ""
+        text = source.read_bytes().decode("utf-8-sig") if source.exists() else ""
         pattern = rf"^([ \t]*{key}[ \t]*=[ \t]*)[^#\r\n]*?([ \t]*(?:#[^\r\n]*)?\r?)$"
         text, found = re.subn(pattern, rf"\g<1>{line}\g<2>", text, flags=re.MULTILINE)
         if not found:

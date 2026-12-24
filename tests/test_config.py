@@ -5,6 +5,7 @@ import pytest
 
 from p1s_monitor.config import LIMITS, ConfigError, Settings, load_config, update_language, update_setting
 
+EXAMPLE = Path(__file__).parents[1] / "config.example.toml"
 FULL = {
     "PRINTER_IP": "192.0.2.10",
     "PRINTER_SERIAL": "01P00TEST",
@@ -121,7 +122,7 @@ def test_update_adds_missing_setting(tmp_path, before):
 
 def test_shipped_config_can_be_updated(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_bytes((Path(__file__).parents[1] / "config.toml").read_bytes())
+    path.write_bytes(EXAMPLE.read_bytes())
     for key, limit in LIMITS.items():
         assert getattr(update_setting(path, key, limit.high), key) == limit.high
     assert isinstance(update_setting(path, "retention_days", 7.0).retention_days, int)
@@ -178,3 +179,21 @@ def test_unknown_language_is_rejected(tmp_path):
     with pytest.raises(ConfigError):
         update_language(tmp_path / "config.toml", "fr")
     assert not (tmp_path / "config.toml").exists()
+
+
+def test_example_matches_defaults(tmp_path):
+    """沒有 config.toml 時使用程式的預設值，必須與範例檔一致。"""
+    write_env(tmp_path, FULL)
+    text = EXAMPLE.read_text(encoding="utf-8")
+    (tmp_path / "config.toml").write_text(text, encoding="utf-8")
+    assert load_config(tmp_path).settings == Settings()
+    assert all(f"\n{f.name} = " in "\n" + text for f in fields(Settings))
+
+
+def test_first_change_starts_from_example(tmp_path):
+    example = tmp_path / "config.example.toml"
+    example.write_bytes(EXAMPLE.read_bytes())
+    update_setting(tmp_path / "config.toml", "snapshot_interval_min", 20)
+    text = (tmp_path / "config.toml").read_text(encoding="utf-8")
+    assert text == EXAMPLE.read_text(encoding="utf-8").replace("snapshot_interval_min = 15", "snapshot_interval_min = 20")
+    assert example.read_bytes() == EXAMPLE.read_bytes()

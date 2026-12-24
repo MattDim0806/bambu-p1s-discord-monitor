@@ -399,7 +399,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 
 - **在 Discord 用 `/set`**：立即生效，並寫回 `config.toml`。
 - **語言用 `/language` 切換**：通知、按鈕、回覆與指令說明都會改變。已經送出的訊息不會變。命令列與記錄檔目前只有繁體中文。
-- **直接編輯 `config.toml`**：存檔後重新啟動程式才會生效。如果還沒重新啟動就用了 `/set`，檔案裡的其他修改也會一起生效。
+- **直接編輯 `config.toml`**：沒有這個檔案時，先執行 `Copy-Item config.example.toml config.toml`。存檔後重新啟動程式才會生效。如果還沒重新啟動就用了 `/set`，檔案裡的其他修改也會一起生效。
 
 | 設定 | Discord 中的名稱 | 預設值 | Discord 可調範圍 | 說明 |
 |---|---|---|---|---|
@@ -412,7 +412,28 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 | `dark_threshold` | 畫面過暗門檻 | `25` | 1～100 | 畫面平均亮度（0～255）低於此值時視為過暗 |
 | `language` | 用 `/language` 切換 | `"zh-TW"` | `"zh-TW"`、`"en"` | 機器人在 Discord 使用的語言 |
 
-修改過 `config.toml` 之後，用 `git pull` 更新程式時可能會出現衝突，請先備份這個檔案。
+沒有 `config.toml` 時會使用預設值，第一次在 Discord 修改設定時會自動建立。這個檔案只留在你的電腦，不會進入 Git，更新程式也不會動到它。
+
+### 更新程式
+
+```powershell
+git pull
+```
+
+```powershell
+.venv\Scripts\python -m pip install -e .
+```
+
+更新後請重新啟動程式。
+
+如果 `git pull` 顯示 `config.toml` 的修改會被覆蓋，表示你裝的是這個檔案還在 Git 裡的早期版本。只需要處理這一次，先把設定搬開，更新後再搬回來：
+
+```powershell
+Copy-Item config.toml config.backup.toml
+git checkout -- config.toml
+git pull
+Move-Item -Force config.backup.toml config.toml
+```
 
 ---
 
@@ -421,13 +442,14 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 | 路徑 | 內容 |
 |---|---|
 | `.env` | 印表機與 Discord 的機密資料 |
-| `config.toml` | 可調整的設定 |
+| `config.toml` | 你的設定，沒有時使用預設值 |
+| `config.example.toml` | 預設設定的範例 |
 | `data\logs\monitor.log` | 執行記錄（自動輪替，最多保留約 20 MB） |
 | `data\alerts\` | 觸發警報的原始畫面，檔名最後的數字是當時的分數 |
 | `data\models\failure.onnx` | 炒麵偵測模型 |
 | `data\check.jpg` | `check` 最後一次擷取的鏡頭畫面 |
 
-`.env` 與 `data\` 都不會被提交到 Git。
+`.env`、`config.toml` 與 `data\` 都不會被提交到 Git。
 
 ---
 

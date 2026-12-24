@@ -1,3 +1,6 @@
+# 你的設定在 config.toml；config.example.toml 是預設值範例，更新程式時會被覆蓋，請不要修改。
+# Your settings live in config.toml. config.example.toml only holds the defaults and is replaced by updates.
+
 # 列印中每隔幾分鐘傳送一次截圖
 snapshot_interval_min = 15
 # 炒麵警報的分數門檻：數字越大越不容易警報
