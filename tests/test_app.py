@@ -519,3 +519,44 @@ async def test_changing_other_settings_applies_language_edited_in_file(world, tm
     world.monitor.change_setting("realert_min", 5)
     world.say("RUNNING")
     assert "Print" in world.box.titles()[-1] or "print" in world.box.titles()[-1]
+
+
+async def test_startup_notice_waits_for_first_frame(world):
+    """印表機狀態通常比鏡頭的第一張畫面先到，通知要等到有畫面才送出。"""
+    world.camera.latest = None
+    world.say("RUNNING")
+    world.clock.now += 1
+    world.monitor.tick()
+    assert world.box.notices == []
+    world.clock.now += 3
+    world.frame()
+    world.monitor.tick()
+    [notice] = world.box.notices
+    assert "已接手監控" in notice.text and "無法取得畫面" not in notice.text
+    assert notice.jpeg == BRIGHT
+
+
+async def test_startup_notice_is_sent_without_frame_after_waiting(world):
+    world.camera.latest = None
+    world.say("RUNNING")
+    world.clock.now += 14
+    world.monitor.tick()
+    assert world.box.notices == []
+    world.clock.now += 1
+    world.monitor.tick()
+    [notice] = world.box.notices
+    assert "目前無法取得畫面" in notice.text and notice.jpeg is None
+
+
+async def test_events_waiting_for_first_frame_keep_their_order(world):
+    world.camera.latest = None
+    world.say("RUNNING")
+    world.clock.now += 1
+    world.say("PAUSE")
+    assert world.box.notices == []
+    world.frame()
+    world.say("RUNNING")
+    assert [title.split("**")[1] for title in world.box.titles()] == [
+        "已接手監控進行中的列印", "列印已暫停", "列印已繼續",
+    ]
+    assert all(notice.jpeg == BRIGHT for notice in world.box.notices)

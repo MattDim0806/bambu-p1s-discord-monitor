@@ -22,7 +22,7 @@ from .camera import CameraClient, Frame
 from .config import Config, Secrets, Settings, update_language, update_setting
 from .control import PauseResult, PrintController, ResumeResult
 from .detector import Detector, draw, is_dark, model_path
-from .events import EventKind, JobTracker, is_printing, should_analyze
+from .events import Event, EventKind, JobTracker, is_printing, should_analyze
 from .health import BRIGHTNESS, CAMERA, DETECTOR, PRINTER, HealthMonitor
 from .i18n import set_language, tr
 from .messages import (
@@ -45,6 +45,7 @@ log = logging.getLogger(__name__)
 ANALYZE_EVERY_S = 10
 SAVE_EVERY_S = 300
 SILENT_AFTER_S = 60  # 列印中超過這段時間沒有任何回報，就不再相信手上的狀態
+FIRST_FRAME_WAIT_S = 15  # 剛啟動時，通知最多等鏡頭的第一張畫面多久
 PURGE_EVERY_S = 86400
 DELIVER_TIMEOUT_S = 60
 DRAW_MIN_CONF = 0.2
@@ -163,6 +164,7 @@ class Monitor:
         self._awake = self._dark = False
         self._analyzed_at: float | None = None
         self._next_snapshot = 0.0
+        self._waiting: list[tuple[Event, float]] = []  # 等第一張畫面的通知與發生時間
         self._last_save = clock()
         self._last_purge = 0.0
         self._health.set(PRINTER, False, "尚未連線")
@@ -209,12 +211,24 @@ class Monitor:
                 self._health.rearm()
                 self._health.forget(BRIGHTNESS)  # 由這次列印的第一張畫面重新判斷
                 self._dark = False
-            self._outbox.put(event_notice(event, self._camera.latest, now))
+            self._waiting.append((event, now))
+        self._send_events()
         if bool(job) != self._awake:
             self._awake = bool(job)
             self._keep_awake(self._awake)
         if job != before:
             self.save()
+
+    def _send_events(self) -> None:
+        """印表機狀態通常比鏡頭的第一張畫面先到，因此啟動後還沒有任何畫面時先等一下。"""
+        if not self._waiting:
+            return
+        frame = self._camera.latest
+        if frame is None and self._clock() - self._waiting[0][1] < FIRST_FRAME_WAIT_S:
+            return
+        for event, happened_at in self._waiting:
+            self._outbox.put(event_notice(event, frame, happened_at))
+        self._waiting.clear()
 
     @property
     def _snapshot_every(self) -> float:
@@ -224,6 +238,7 @@ class Monitor:
 
     def tick(self) -> None:
         now = self._clock()
+        self._send_events()
         self._health.set(CAMERA, self._fresh_frame() is not None, "沒有收到畫面")
         if self._connected and not self._verified:
             self._health.set(PRINTER, False, "已連線，但沒有收到狀態")
