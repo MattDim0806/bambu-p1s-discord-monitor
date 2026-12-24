@@ -1,4 +1,4 @@
-# Bambu Printer Discord Monitor
+# Bambu P1S Discord Monitor
 
 在區域網路內監看拓竹（Bambu Lab）3D 印表機，把列印狀態、鏡頭截圖與溫度送到你的 Discord 頻道。程式會在本機分析鏡頭畫面，疑似「炒麵」（列印失敗、線材亂纏）時發出警報，並附上暫停按鈕，由你決定要不要暫停。
 
@@ -125,7 +125,7 @@
 
 | 機型 | 狀態通知與暫停 | 截圖與炒麵偵測 | 備註 |
 |---|---|---|---|
-| **P1S** | ✅ | ✅ | 開發與實機測試用的機型 |
+| **P1S** | ✅ 支援 | ✅ 支援 | 開發用的機型，驗證範圍見下方 |
 | P1P | 應可使用 | 應可使用 | 未實機測試 |
 | A1、A1 mini | 應可使用 | 應可使用 | 未實機測試 |
 | X1 系列、P2S | 應可使用 | ❌ 不支援 | 鏡頭使用 RTSPS（322 埠），需要另外實作 |
@@ -133,6 +133,21 @@
 | X2D | 未知 | 未知 | 尚無資料 |
 
 「應可使用」是依據協定文件推測，沒有實機驗證。如果你用其他機型測試過，歡迎開 Issue 回報結果。
+
+### 目前的驗證狀態
+
+| 項目 | 自動測試 | P1S 實機 |
+|---|---|---|
+| 讀取狀態與溫度、擷取鏡頭畫面 | ✅ | ✅ |
+| Discord 登入、`/status`、`/snapshot` | ✅ | ✅ |
+| 炒麵偵測模型載入與分析速度 | ✅ | ✅（只用空機畫面測過） |
+| 完整列印過程的事件通知與定時截圖 | ✅ | 尚未驗證 |
+| 辨識真正的炒麵並發出警報 | ✅（模擬分數） | 尚未驗證 |
+| 遠端暫停 | ✅（模擬印表機） | 尚未驗證 |
+| 斷線與恢復通知 | ✅ | 尚未驗證 |
+| 開機自動啟動 | 無 | 尚未驗證 |
+
+請先用不重要的列印試過，再決定要多信任它。
 
 ---
 
@@ -200,11 +215,11 @@ python --version
 ### 步驟 2：下載專案
 
 ```powershell
-git clone https://github.com/MattDim0806/bambu-printer-discord-monitor.git
+git clone https://github.com/MattDim0806/bambu-p1s-discord-monitor.git
 ```
 
 ```powershell
-cd bambu-printer-discord-monitor
+cd bambu-p1s-discord-monitor
 ```
 
 不想安裝 Git 的話，也可以在 GitHub 頁面按 **Code → Download ZIP**，解壓縮後用 `cd` 進入該資料夾。
