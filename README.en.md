@@ -8,6 +8,11 @@ Watches a Bambu Lab 3D printer over your local network and posts print status, c
 - **Failure detection runs on your computer**: camera frames are not uploaded to any AI service. They only go to the Discord channel you choose.
 - **Never acts on its own**: the only commands sent to the printer are "pause" and "resume", and only when you press the button or use the command.
 
+<p align="center">
+  <img src="docs/images/alert.webp" width="640" alt="A spaghetti alert in Discord showing print progress, temperatures, the score, and a camera image with the suspicious area marked, with Pause print and Ignore buttons below"><br>
+  <em>A real alert received during a P1S print (bot language set to Traditional Chinese)</em>
+</p>
+
 > **Language**: the bot starts in Traditional Chinese. **Type `/language` in Discord and choose English** to switch its messages, buttons and command descriptions, or set `language = "en"` in `config.toml`. Command-line output, log files and `config.toml` comments are still in Traditional Chinese only.
 
 > This project is not affiliated with or endorsed by Bambu Lab.
@@ -155,7 +160,7 @@ Bambu Lab printers report their status over the same MQTT protocol, but **the ca
 | Loading the detection model, analysis speed | ✅ | ✅ |
 | Recognising start, pause, resume and finish | ✅ | ✅ |
 | Periodic snapshots while printing | ✅ | ✅ |
-| Sending a spaghetti alert | ✅ (simulated scores) | One false alarm so far: the black grid infill of a normal print was mistaken for spaghetti (score 0.42) |
+| Sending a spaghetti alert | ✅ (simulated scores) | ✅ Alerts are delivered, but false alarms happen: the black grid infill of a normal print was mistaken for spaghetti (score 0.42) |
 | Recognising real spaghetti | None | Not verified |
 | Remote pause | ✅ (simulated printer) | ✅ |
 | Remote resume (`/resume`) | ✅ (simulated printer) | Not verified |
