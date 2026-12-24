@@ -6,9 +6,9 @@ Watches a Bambu Lab 3D printer over your local network and posts print status, c
 
 - **Local network only**: connects directly to the printer. No Bambu cloud, no Bambu account.
 - **Failure detection runs on your computer**: camera frames are not uploaded to any AI service. They only go to the Discord channel you choose.
-- **Never acts on its own**: the only command that affects the printer is "pause", and it is sent only when you press the button or use the command.
+- **Never acts on its own**: the only commands sent to the printer are "pause" and "resume", and only when you press the button or use the command.
 
-> **Language**: the bot's Discord messages, command-line output and `config.toml` comments are currently in Traditional Chinese only. Command names (`/status`, `/snapshot`, `/pause`) are in English.
+> **Language**: the bot's Discord messages, command-line output and `config.toml` comments are currently in Traditional Chinese only. Command names (such as `/status` and `/pause`) are in English.
 
 > This project is not affiliated with or endorsed by Bambu Lab.
 
@@ -65,18 +65,19 @@ Nothing is sent while the printer is idle. Periodic snapshots also stop when the
 - Analyses one camera frame every 10 seconds using the open-source failure detection model from [Obico](https://github.com/TheSpaghettiDetective/obico-server) (ONNX format).
 - Runs on the CPU only. It takes about 0.07 seconds per frame on the developer's computer; no graphics card needed.
 - A single suspicious frame does not trigger an alert. Following Obico's formula, short-term and long-term average scores are compared, which reduces false alarms.
-- The alert mentions you and includes a **photo with the suspicious areas marked** and two buttons:
+- The alert mentions you, shows the score and the threshold (for example `分數 0.42（門檻 0.38）`), and includes a **photo with the suspicious areas marked** and two buttons:
   - **暫停列印 (Pause print)**: sends the pause command and reports whether the printer really paused.
-  - **忽略 (Ignore)**: silences alerts for this print for 30 minutes.
+  - **忽略 (Ignore)**: silences alerts for this print for 30 minutes (adjustable).
 - If you do nothing and the problem continues, you are reminded every 10 minutes.
 - The original frame behind each alert is saved on your computer (kept for 14 days by default) so you can review it or tune the sensitivity.
 - If the image is too dark (for example, the chamber light is off), detection stops and tells you, instead of pretending everything is fine.
 
-### 4. Remote pause
+### 4. Remote pause and resume
 
-- Use the button on an alert, or type `/pause` at any time.
+- To pause, use the button on an alert or type `/pause` at any time.
+- To continue, type `/resume`. **It is sent right away without asking again**, so check the image with `/snapshot` first and make sure it is safe to continue. It is only sent when the print is paused.
 - Only the Discord users listed in `.env` can use it. Everyone else is refused.
-- After sending the command, the program waits for the printer to report its state and then tells you the result:
+- After sending a command, the program waits for the printer to report its state and then tells you the result. For pause:
 
   | Reply | Meaning |
   |---|---|
@@ -111,6 +112,12 @@ Disconnections while idle (for example, switching the printer off at night) are 
 | `/status` | Current state, progress, temperatures, and whether each part of the monitor is healthy |
 | `/snapshot` | Posts a camera image right away |
 | `/pause` | Pauses the current print |
+| `/resume` | Continues a paused print |
+| `/interval 分鐘` | Changes the time between snapshots while printing (1–240 minutes) |
+| `/settings` | Lists every setting with its current value and allowed range |
+| `/set 項目 數值` | Changes one setting (`項目` = which setting, `數值` = new value) |
+
+Changes made with commands take effect immediately and are written back to `config.toml`, so they survive a restart. The IP, access code and token cannot be viewed or changed from Discord.
 
 All commands are limited to the users listed in `.env`. Anyone else gets a refusal that only they can see.
 
@@ -150,6 +157,8 @@ Bambu Lab printers report their status over the same MQTT protocol, but **the ca
 | Sending a spaghetti alert | ✅ (simulated scores) | One false alarm so far: the black grid infill of a normal print was mistaken for spaghetti (score 0.42) |
 | Recognising real spaghetti | None | Not verified |
 | Remote pause | ✅ (simulated printer) | ✅ |
+| Remote resume (`/resume`) | ✅ (simulated printer) | Not verified |
+| Changing settings from Discord | ✅ | Not verified |
 | Disconnect and recovery notifications | ✅ | Not verified |
 | Automatic start | None | Not verified |
 
@@ -161,7 +170,7 @@ Try it on an unimportant print first, then decide how much to rely on it.
 
 ```
                       Local network
- +-----------+  MQTT (TLS 8883): status, temperatures, pause  +--------------------+
+ +-----------+  MQTT (TLS 8883): status, pause, resume        +--------------------+
  |  Bambu    | <--------------------------------------------> |  Your Windows PC   |
  |  printer  |  Camera (TLS 6000): JPEG frames                |  (this program)    |
  |           | ---------------------------------------------> |  - event tracking  |
@@ -387,16 +396,22 @@ There is no window when running in the background, so all messages go to `data\l
 
 ## Settings
 
-Edit `config.toml` in the project folder, then **restart the program** for the changes to take effect.
+There are two ways to change settings:
 
-| Setting | Default | Description |
-|---|---|---|
-| `snapshot_interval_min` | `15` | Minutes between snapshots while printing |
-| `sensitivity` | `1.0` | Detection sensitivity. Higher is more sensitive. Lower it (for example `0.8`) if you get too many false alarms, raise it (for example `1.2`) if failures are missed |
-| `realert_min` | `10` | Minutes before reminding you again about an unanswered alert |
-| `ignore_min` | `30` | Minutes of silence after pressing "Ignore" |
-| `retention_days` | `14` | Days to keep alert images |
-| `dark_threshold` | `25` | The image counts as too dark when its average brightness (0–255) is below this value |
+- **`/set` in Discord**: takes effect immediately and is written back to `config.toml`.
+- **Editing `config.toml`**: takes effect after you restart the program. If you use `/set` before restarting, your other edits in the file take effect too.
+
+| Setting | Name in Discord | Default | Range in Discord | Description |
+|---|---|---|---|---|
+| `snapshot_interval_min` | 截圖間隔 | `15` | 1–240 | Minutes between snapshots while printing |
+| `alarm_threshold` | 警報分數門檻 | `0.38` | 0.2–0.75 | The score must reach this value before a spaghetti alert is possible. Raise it (for example `0.45`) if you get too many false alarms, lower it if failures are missed |
+| `sensitivity` | 偵測靈敏度 | `1.0` | 0.1–3 | The score is multiplied by this number. Higher is more sensitive. Usually adjusting the threshold is enough |
+| `realert_min` | 警報再提醒間隔 | `10` | 1–240 | Minutes before reminding you again about an unanswered alert |
+| `ignore_min` | 忽略後安靜時間 | `30` | 1–1440 | Minutes of silence after pressing "Ignore" |
+| `retention_days` | 警報圖片保留 | `14` | 1–365 (whole number) | Days to keep alert images. Older ones are deleted automatically |
+| `dark_threshold` | 畫面過暗門檻 | `25` | 1–100 | The image counts as too dark when its average brightness (0–255) is below this value |
+
+Once `config.toml` has been changed, updating with `git pull` may cause a conflict. Back up the file first.
 
 ---
 
@@ -427,7 +442,7 @@ Edit `config.toml` in the project folder, then **restart the program** for the c
 | Slash commands do not appear | Wait a minute or two, or press `Ctrl+R` in Discord. `applications.commands` must be ticked when inviting the bot |
 | A button or command is refused | Your user ID is not in `DISCORD_ALLOWED_USER_IDS` |
 | The image is always reported as too dark | Turn on the chamber light, or lower `dark_threshold` |
-| Too many false alarms, or missed failures | Adjust `sensitivity` and review the frames in `data\alerts\` |
+| Too many false alarms, or missed failures | Adjust 警報分數門檻 (`alarm_threshold`) with `/set` and review the frames in `data\alerts\` |
 | Pause is reported as "not confirmed" | Go to the printer. Some firmware versions may accept control commands over the local network only with Developer Mode enabled on the printer. This can affect Bambu cloud and mobile app features, so check Bambu Lab's documentation first |
 | You cannot tell what the background program is doing | Read `data\logs\monitor.log` |
 
@@ -459,12 +474,13 @@ The tests do not need a real printer or Discord. The printer and camera are simu
 
 | Module | Responsibility |
 |---|---|
-| `printer.py`, `state.py` | MQTT connection, merging partial status reports, sending pause |
+| `printer.py`, `state.py` | MQTT connection, merging partial status reports, sending pause and resume |
 | `camera.py`, `tls.py` | Camera stream and TLS certificate checks |
 | `events.py` | Recognising start, pause, finish, failure and so on from status changes |
 | `detector.py`, `alarm.py` | Detection model and alert formula |
 | `health.py` | Detecting problems in the monitor itself |
-| `control.py` | Pause command and confirmation |
+| `control.py` | Pause, resume and confirmation |
+| `config.py` | Reading settings, and changing them from Discord |
 | `bot.py`, `messages.py` | Discord bot, commands, buttons and message text |
 | `app.py` | Putting everything together, background tasks and logging |
 | `check.py` | The `check` command |
