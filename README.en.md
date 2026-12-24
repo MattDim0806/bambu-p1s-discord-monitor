@@ -65,6 +65,11 @@ While printing, the bot posts a camera image at a fixed interval (15 minutes by 
 
 Nothing is sent while the printer is idle. Periodic snapshots also stop when the printer status can no longer be trusted, so that stale information does not look like everything is fine.
 
+<p align="center">
+  <img src="docs/images/snapshot.webp" width="640" alt="A periodic snapshot in Discord showing the file name, progress, layer, time left, nozzle and bed temperatures, and the camera image"><br>
+  <em>A periodic snapshot during a P1S print (bot language set to Traditional Chinese)</em>
+</p>
+
 ### 3. Spaghetti detection
 
 - Analyses one camera frame every 10 seconds using the open-source failure detection model from [Obico](https://github.com/TheSpaghettiDetective/obico-server) (ONNX format).

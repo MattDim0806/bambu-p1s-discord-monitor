@@ -63,6 +63,11 @@
 
 閒置時不會傳。印表機連線或鏡頭異常時也會暫停傳送，避免傳出過時的畫面而讓你誤以為一切正常。
 
+<p align="center">
+  <img src="docs/images/snapshot.webp" width="640" alt="Discord 上的定時截圖：顯示檔名、進度、層數、剩餘時間、噴嘴與熱床溫度，以及鏡頭畫面"><br>
+  <em>P1S 列印中的定時截圖</em>
+</p>
+
 ### 3. 炒麵偵測
 
 - 列印中每 10 秒分析一張鏡頭畫面，使用 [Obico](https://github.com/TheSpaghettiDetective/obico-server) 開源的失敗偵測模型（ONNX 格式）。
