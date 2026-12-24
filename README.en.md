@@ -467,7 +467,6 @@ Move-Item -Force config.backup.toml config.toml
 ## Limitations
 
 - **Spaghetti detection produces false alarms and misses.** It does not replace a person watching the printer, and it never pauses automatically.
-- These have not been fully confirmed on a real printer yet: recognising real spaghetti, `/resume`, disconnect and recovery notifications, and automatic start. Try the program on an unimportant print first.
 - No spaghetti alerts are sent for the first 30 frames (about 5 minutes) of a print.
 - No notifications are possible while the computer is off, asleep or offline. The program stops Windows from going to sleep by itself during a print, but cannot prevent you from putting it to sleep or shutting it down.
 - Some firmware versions do not report when a print started. If the same file is printed again while the program is not running, it may be treated as the same print.
