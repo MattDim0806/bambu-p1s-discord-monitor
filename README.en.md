@@ -153,7 +153,7 @@ Bambu Lab printers report their status over the same MQTT protocol, but **the ca
 | Discord login, `/status`, `/snapshot` | ✅ | ✅ |
 | Loading the detection model, analysis speed | ✅ | ✅ |
 | Recognising start, pause, resume and finish | ✅ | ✅ |
-| Periodic snapshots while printing | ✅ | Not confirmed |
+| Periodic snapshots while printing | ✅ | ✅ |
 | Sending a spaghetti alert | ✅ (simulated scores) | One false alarm so far: the black grid infill of a normal print was mistaken for spaghetti (score 0.42) |
 | Recognising real spaghetti | None | Not verified |
 | Remote pause | ✅ (simulated printer) | ✅ |
