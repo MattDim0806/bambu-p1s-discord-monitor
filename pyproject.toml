@@ -3,9 +3,9 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "p1s-monitor"
+name = "bambu-printer-discord-monitor"
 version = "0.1.0"
-description = "Bambu Lab P1S 區域網路監控與 Discord 通知"
+description = "拓竹（Bambu Lab）3D 印表機區域網路監控、炒麵偵測與 Discord 通知"
 requires-python = ">=3.12"
 dependencies = [
     "paho-mqtt>=2.1,<3",
