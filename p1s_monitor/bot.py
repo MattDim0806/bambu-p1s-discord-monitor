@@ -13,9 +13,9 @@ from typing import Protocol
 import discord
 from discord import app_commands
 
-from .config import Secrets
-from .control import PAUSE_TEXT, PauseResult
-from .messages import Notice
+from .config import LIMITS, ConfigError, Secrets, Settings
+from .control import PAUSE_TEXT, RESUME_TEXT, PauseResult, ResumeResult
+from .messages import Notice, setting_value, settings_text
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +26,9 @@ LATE_S = 60
 
 class BotActions(Protocol):
     async def pause(self, job_id: str | None) -> PauseResult: ...
+    async def resume(self) -> ResumeResult: ...
+    def settings(self) -> Settings: ...
+    def change_setting(self, key: str, value: float) -> Settings: ...
     def ignore(self, job_id: str) -> bool: ...
     def status(self) -> Notice: ...
     def snapshot(self) -> Notice: ...
@@ -40,7 +43,7 @@ class Outbox:
         clock: Callable[[], float],
         snapshot_ttl_s: float,
     ) -> None:
-        self._deliver, self._clock, self._ttl = deliver, clock, snapshot_ttl_s
+        self._deliver, self._clock, self.snapshot_ttl_s = deliver, clock, snapshot_ttl_s
         self._queue: deque[Notice] = deque()
         self._added = asyncio.Event()
 
@@ -56,7 +59,7 @@ class Outbox:
                 await self._added.wait()
                 continue
             notice = self._queue[0]
-            if not notice.important and self._clock() - notice.created_at > self._ttl:
+            if not notice.important and self._clock() - notice.created_at > self.snapshot_ttl_s:
                 self._queue.popleft()
                 continue
             try:
@@ -128,6 +131,29 @@ class MonitorBot(discord.Client):
         async def pause(interaction: discord.Interaction) -> None:
             await self.handle_pause(interaction, None)
 
+        @self.tree.command(name="resume", description="繼續已暫停的列印")
+        async def resume(interaction: discord.Interaction) -> None:
+            await self.handle_resume(interaction)
+
+        @self.tree.command(name="interval", description="調整列印中傳送截圖的間隔")
+        @app_commands.rename(minutes="分鐘")
+        @app_commands.describe(minutes="每隔幾分鐘傳送一次（1～240）")
+        async def interval(interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 240]) -> None:
+            await self.handle_set(interaction, "snapshot_interval_min", minutes)
+
+        @self.tree.command(name="settings", description="查看所有設定的目前值")
+        async def settings(interaction: discord.Interaction) -> None:
+            await self.handle_settings(interaction)
+
+        @self.tree.command(name="set", description="修改一項設定，立即生效")
+        @app_commands.rename(item="項目", value="數值")
+        @app_commands.describe(item="要修改的設定", value="新的數值，可用範圍請看 /settings")
+        @app_commands.choices(
+            item=[app_commands.Choice(name=limit.label, value=key) for key, limit in LIMITS.items()]
+        )
+        async def set_(interaction: discord.Interaction, item: str, value: float) -> None:
+            await self.handle_set(interaction, item, value)
+
     async def setup_hook(self) -> None:
         try:
             channel = await self.fetch_channel(self._channel_id)
@@ -168,6 +194,28 @@ class MonitorBot(discord.Client):
         result = await self.actions.pause(job_id)
         icon = "✅" if result is PauseResult.PAUSED else "ℹ️" if result is PauseResult.ALREADY_PAUSED else "⚠️"
         await interaction.followup.send(f"{icon} {PAUSE_TEXT[result]}")
+
+    async def handle_resume(self, interaction: discord.Interaction) -> None:
+        if not await self._allowed(interaction):
+            return
+        await interaction.response.defer(thinking=True)
+        result = await self.actions.resume()
+        icon = "✅" if result is ResumeResult.RESUMED else "ℹ️" if result is ResumeResult.NOT_PAUSED else "⚠️"
+        await interaction.followup.send(f"{icon} {RESUME_TEXT[result]}")
+
+    async def handle_settings(self, interaction: discord.Interaction) -> None:
+        if await self._allowed(interaction):
+            await interaction.response.send_message(settings_text(self.actions.settings()))
+
+    async def handle_set(self, interaction: discord.Interaction, key: str, value: float) -> None:
+        if not await self._allowed(interaction):
+            return
+        try:
+            changed = getattr(self.actions.change_setting(key, value), key)
+            text = f"✅ {LIMITS[key].label}已改為 **{setting_value(key, changed)}**"
+        except ConfigError as err:
+            text = f"⚠️ 沒有變更設定：{err}"
+        await interaction.response.send_message(text)
 
     async def handle_ignore(self, interaction: discord.Interaction, job_id: str) -> None:
         if not await self._allowed(interaction):

@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 PORT = 8883
 _PUSHALL = {"pushing": {"sequence_id": "0", "command": "pushall", "version": 1, "push_target": 1}}
 _PAUSE = {"print": {"sequence_id": "0", "command": "pause", "param": ""}}
+_RESUME = {"print": {"sequence_id": "0", "command": "resume", "param": ""}}
 _AUTH_ERRORS = {"Bad user name or password", "Not authorized"}
 
 
@@ -87,6 +88,10 @@ class PrinterClient:
         # 使用 QoS 0：QoS 1 未獲確認時，paho 每次重連都會重送，可能暫停到之後的列印。
         # 是否成功一律以印表機回報的狀態為準。
         return self._client.is_connected() and self._publish(_PAUSE)
+
+    def send_resume(self) -> bool:
+        """與暫停相同，只送一次。"""
+        return self._client.is_connected() and self._publish(_RESUME)
 
     def refresh(self) -> None:
         """在頻率限制內重新要求完整狀態。"""

@@ -157,6 +157,17 @@ def test_pause_payload(setup):
     assert payload["print"]["param"] == ""
 
 
+def test_resume_payload(setup):
+    client, fake, _, _ = setup
+    assert client.send_resume() is False
+    connect(fake)
+    fake.published.clear()
+    assert client.send_resume() is True
+    topic, payload, qos = fake.published[0]
+    assert (topic, qos) == ("device/SERIAL1/request", 0)
+    assert payload == {"print": {"sequence_id": "0", "command": "resume", "param": ""}}
+
+
 def test_pause_while_offline_is_not_queued(setup):
     client, fake, _, _ = setup
     assert client.send_pause() is False

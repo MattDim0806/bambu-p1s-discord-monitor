@@ -10,8 +10,8 @@ from helpers import Clock, status
 from p1s_monitor import app
 from p1s_monitor.app import AlreadyRunning, InstanceLock, Monitor, retry_forever, setup_logging
 from p1s_monitor.camera import Frame
-from p1s_monitor.config import Config, Secrets, Settings
-from p1s_monitor.control import PauseResult
+from p1s_monitor.config import Config, ConfigError, Secrets, Settings
+from p1s_monitor.control import PauseResult, ResumeResult
 from p1s_monitor.detector import Detection
 from p1s_monitor.printer import Link
 from p1s_monitor.store import Store
@@ -27,13 +27,17 @@ BRIGHT, DARK = image(), image(0)
 
 
 class Printer:
-    pauses = refreshes = 0
+    pauses = refreshes = resumes = 0
 
     def refresh(self):
         self.refreshes += 1
 
     def send_pause(self):
         self.pauses += 1
+        return True
+
+    def send_resume(self):
+        self.resumes += 1
         return True
 
 
@@ -191,6 +195,7 @@ async def test_alert_flow(world, tmp_path):
     assert len(world.box.notices) == 1
     await world.analyze(1)
     alert = world.box.notices[1]
+    assert "門檻 0.38" in alert.text
     assert "疑似炒麵" in alert.text and alert.jpeg != BRIGHT
     assert alert.alert_job_id == world.monitor.tracker.job.id
     assert [p.read_bytes() for p in (tmp_path / "data" / "alerts").iterdir()] == [BRIGHT]
@@ -413,7 +418,82 @@ def test_logs_redact_secrets(tmp_path):
     assert "token-secret" not in text and "code-secret" not in text
 
 
-def test_only_pause_command_exists():
+def test_only_pause_and_resume_commands_exist():
     source = "".join(p.read_text(encoding="utf-8") for p in Path(app.__file__).parent.glob("*.py"))
-    for command in ("stop", "resume", "gcode_line", "project_file", "ledctrl"):
+    for command in ("stop", "gcode_line", "project_file", "ledctrl"):
         assert f'"command": "{command}"' not in source
+
+
+async def test_new_interval_applies_at_once_and_is_saved(world, tmp_path):
+    world.say("RUNNING")
+    world.advance(10 * 60)
+    world.monitor.change_setting("snapshot_interval_min", 5)
+    world.advance(5 * 60 - 1)
+    assert world.box.titles().count("🖨️ benchy") == 0
+    world.advance(1)
+    assert world.box.titles().count("🖨️ benchy") == 1
+    world.advance(5 * 60)
+    assert world.box.titles().count("🖨️ benchy") == 2
+    assert world.box.snapshot_ttl_s == 300
+    assert world.monitor.settings().snapshot_interval_min == 5
+    assert "snapshot_interval_min = 5" in (tmp_path / "config.toml").read_text(encoding="utf-8")
+
+
+async def test_other_settings_do_not_delay_the_next_snapshot(world):
+    world.say("RUNNING")
+    world.advance(14 * 60)
+    world.monitor.change_setting("sensitivity", 0.8)
+    world.advance(60)
+    assert world.box.titles().count("🖨️ benchy") == 1
+
+
+async def test_changed_threshold_applies_to_running_print(world):
+    world.say("RUNNING")
+    await world.analyze(100)
+    world.detector.result = [Detection(0.5, 10, 10, 60, 60)]
+    world.monitor.change_setting("alarm_threshold", 0.6)
+    await world.analyze(15)
+    assert len(world.box.notices) == 1
+    world.monitor.change_setting("alarm_threshold", 0.38)
+    world.monitor.change_setting("realert_min", 1)
+    await world.analyze(1)
+    assert len(world.box.notices) == 2
+    await world.analyze(6)
+    assert len(world.box.notices) == 3
+
+
+async def test_threshold_from_file_is_used_from_the_start(tmp_path):
+    world = World(tmp_path)
+    world.config = Config(SECRETS, Settings(alarm_threshold=0.7), tmp_path / "data")
+    world.start()
+    world.say("RUNNING")
+    await world.analyze(100)
+    world.detector.result = [Detection(0.5, 10, 10, 60, 60)]
+    await world.analyze(15)
+    assert len(world.box.notices) == 1
+
+
+async def test_rejected_setting_changes_nothing(world, tmp_path):
+    with pytest.raises(ConfigError):
+        world.monitor.change_setting("alarm_threshold", 5)
+    assert world.monitor.settings() == Settings()
+    assert not (tmp_path / "config.toml").exists()
+
+
+async def test_resume(world):
+    world.say("RUNNING")
+    assert await world.monitor.resume() is ResumeResult.NOT_PAUSED
+    world.say("PAUSE")
+    task = asyncio.create_task(world.monitor.resume())
+    await asyncio.sleep(0.01)
+    world.say("RUNNING")
+    assert await task is ResumeResult.RESUMED
+    assert world.printer.resumes == 1
+
+
+async def test_resume_refused_when_printer_is_silent(world):
+    world.say("RUNNING")
+    world.say("PAUSE")
+    world.advance(61, reporting=False)
+    assert await world.monitor.resume() is ResumeResult.OFFLINE
+    assert world.printer.resumes == 0

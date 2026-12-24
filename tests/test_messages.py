@@ -5,7 +5,15 @@ from helpers import status
 
 from p1s_monitor.camera import Frame
 from p1s_monitor.events import Event, EventKind, Job
-from p1s_monitor.messages import alert_notice, event_notice, periodic_notice, snapshot_notice, status_text
+from p1s_monitor.config import LIMITS, Settings
+from p1s_monitor.messages import (
+    alert_notice,
+    event_notice,
+    periodic_notice,
+    settings_text,
+    snapshot_notice,
+    status_text,
+)
 
 NOW = 10_000.0
 FRAME = Frame(b"jpeg", NOW - 5)
@@ -51,8 +59,9 @@ def test_periodic_contains_fields():
 
 
 def test_alert():
-    notice = alert_notice("job1", status(name="benchy"), b"boxed", NOW)
+    notice = alert_notice("job1", status(name="benchy"), b"boxed", NOW, 0.4249, 0.385)
     assert "疑似炒麵" in notice.text and "87/210" in notice.text
+    assert "分數 0.42（門檻 0.385）" in notice.text
     assert (notice.mention, notice.important) == (True, True)
     assert (notice.alert_job_id, notice.jpeg) == ("job1", b"boxed")
 
@@ -103,3 +112,10 @@ def test_adopting_paused_print_says_so():
 def test_unverified_status_is_labelled():
     assert "可能已過時" in status_text(status(), {}, NOW, verified=False)
     assert "可能已過時" not in status_text(status(), {}, NOW)
+
+
+def test_settings_text_lists_everything():
+    text = settings_text(Settings(snapshot_interval_min=5.0))
+    assert "截圖間隔：**5 分鐘**（1～240）" in text
+    assert "警報分數門檻：**0.38**（0.2～0.75）" in text
+    assert all(limit.label in text for limit in LIMITS.values())

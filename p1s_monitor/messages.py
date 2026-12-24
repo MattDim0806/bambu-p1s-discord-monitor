@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from discord.utils import escape_markdown, escape_mentions
 
 from .camera import Frame
+from .config import LIMITS, Settings
 from .events import ACTIVE, Event, EventKind
 from .health import HealthChange
 from .state import PrinterStatus
@@ -111,8 +112,15 @@ def periodic_notice(status: PrinterStatus, frame: Frame | None, now: float) -> N
     return _notice(lines, now, frame, False, False)
 
 
-def alert_notice(job_id: str, status: PrinterStatus, jpeg: bytes, now: float) -> Notice:
-    lines = ["⚠️ **疑似炒麵**", f"{_name(status.job_name)} ・ {_progress(status)}", _temperatures(status)]
+def alert_notice(
+    job_id: str, status: PrinterStatus, jpeg: bytes, now: float, score: float, threshold: float
+) -> Notice:
+    lines = [
+        "⚠️ **疑似炒麵**",
+        f"{_name(status.job_name)} ・ {_progress(status)}",
+        _temperatures(status),
+        f"分數 {score:.2f}（門檻 {threshold:g}）",
+    ]
     return Notice("\n".join(lines), True, True, now, jpeg, job_id)
 
 
@@ -151,3 +159,15 @@ def status_notice(
     status: PrinterStatus | None, health: dict[str, str], frame: Frame | None, now: float, verified: bool
 ) -> Notice:
     return _notice([status_text(status, health, now, verified)], now, frame, False, False)
+
+
+def setting_value(key: str, value: float) -> str:
+    return f"{value:g} {LIMITS[key].unit}".rstrip()
+
+
+def settings_text(settings: Settings) -> str:
+    lines = ["⚙️ **目前設定**"]
+    for key, limit in LIMITS.items():
+        value = setting_value(key, getattr(settings, key))
+        lines.append(f"{limit.label}：**{value}**（{limit.low:g}～{limit.high:g}）")
+    return "\n".join(lines + ["用 `/set` 修改，立即生效。"])

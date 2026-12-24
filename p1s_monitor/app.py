@@ -19,8 +19,8 @@ import discord
 from .alarm import AlarmEvaluator, AlertPolicy
 from .bot import MonitorBot, Outbox
 from .camera import CameraClient, Frame
-from .config import Config, Secrets
-from .control import PauseController, PauseResult
+from .config import Config, Secrets, Settings, update_setting
+from .control import PauseResult, PrintController, ResumeResult
 from .detector import Detector, draw, is_dark, model_path
 from .events import EventKind, JobTracker, is_printing, should_analyze
 from .health import BRIGHTNESS, CAMERA, DETECTOR, PRINTER, HealthMonitor
@@ -147,12 +147,13 @@ class Monitor:
         settings = cfg.settings
         saved = store.load()
         self._settings, self._store, self._outbox, self._clock = settings, store, outbox, clock
+        self._settings_path = cfg.settings_path
         self._printer, self._camera, self._detector = printer, camera, detector
         self._keep_awake = keep_awake
         self.tracker = JobTracker(saved.job, clock, lambda: uuid.uuid4().hex[:12])
-        self._alarm = AlarmEvaluator(settings.sensitivity, saved.baseline)
+        self._alarm = AlarmEvaluator(settings.sensitivity, saved.baseline, settings.alarm_threshold)
         self._policy = AlertPolicy(settings.realert_min * 60, settings.ignore_min * 60, clock)
-        self._control = PauseController(printer.send_pause)
+        self._control = PrintController(printer.send_pause, printer.send_resume)
         self._health = HealthMonitor(clock)
         self._status: PrinterStatus | None = None
         self._connected = self._synced = False
@@ -287,7 +288,7 @@ class Monitor:
             now = self._clock()
             strongest = max((item.confidence for item in found), default=DRAW_MIN_CONF)
             marked = draw(frame.jpeg, found, min(DRAW_MIN_CONF, strongest))
-            self._outbox.put(alert_notice(job.id, self._status, marked, now))
+            self._outbox.put(alert_notice(job.id, self._status, marked, now, score, self._alarm.threshold))
             try:
                 self._store.save_alert(job.id, frame.jpeg, score, now)
             except OSError as err:
@@ -299,6 +300,26 @@ class Monitor:
         result = await self._control.pause(job_id)
         log.info("Discord 要求暫停：%s", result.name)
         return result
+
+    async def resume(self) -> ResumeResult:
+        result = await self._control.resume() if self._verified else ResumeResult.OFFLINE
+        log.info("Discord 要求繼續：%s", result.name)
+        return result
+
+    def settings(self) -> Settings:
+        return self._settings
+
+    def change_setting(self, key: str, value: float) -> Settings:
+        """寫回 config.toml 後立即套用；無法寫入時會丟出 ConfigError，且不變更任何設定。"""
+        before, settings = self._settings, update_setting(self._settings_path, key, value)
+        self._settings = settings
+        self._alarm.sensitivity, self._alarm.threshold = settings.sensitivity, settings.alarm_threshold
+        self._policy.configure(settings.realert_min * 60, settings.ignore_min * 60)
+        self._outbox.snapshot_ttl_s = self._snapshot_every
+        if settings.snapshot_interval_min != before.snapshot_interval_min:
+            self._next_snapshot = self._clock() + self._snapshot_every
+        log.info("Discord 調整設定：%s = %g", key, getattr(settings, key))
+        return settings
 
     def ignore(self, job_id: str) -> bool:
         if not self.tracker.job or self.tracker.job.id != job_id:

@@ -34,8 +34,10 @@ def _rolling(value: float, mean: float, count: int, window: int) -> float:
 
 
 class AlarmEvaluator:
-    def __init__(self, sensitivity: float, baseline: Baseline) -> None:
-        self._sensitivity = sensitivity
+    def __init__(
+        self, sensitivity: float, baseline: Baseline, threshold: float = THRESHOLD_LOW
+    ) -> None:
+        self.sensitivity, self.threshold = sensitivity, threshold  # 列印中可以修改
         self.baseline = baseline
         self.new_job()
 
@@ -50,10 +52,10 @@ class AlarmEvaluator:
         frames = self.baseline.frames + 1
         long = _rolling(value, self.baseline.long_mean, frames, LONG_WINDOW)
         self.baseline = Baseline(long, frames)
-        score = (self._ewm - long) * self._sensitivity
+        score = (self._ewm - long) * self.sensitivity
         failing = (
             self._frames >= SAFE_FRAMES
-            and score >= THRESHOLD_LOW
+            and score >= self.threshold
             and (score > THRESHOLD_HIGH or score > (self._short - long) * SHORT_MULTIPLE)
         )
         return score, failing
@@ -63,8 +65,13 @@ class AlertPolicy:
     """控制同一次列印多久提醒一次。"""
 
     def __init__(self, realert_s: float, ignore_s: float, clock: Callable[[], float]) -> None:
-        self._realert_s, self._ignore_s, self._clock = realert_s, ignore_s, clock
+        self._clock = clock
+        self.configure(realert_s, ignore_s)
         self._quiet_until: dict[str, float] = {}
+
+    def configure(self, realert_s: float, ignore_s: float) -> None:
+        """從下一次提醒或忽略起生效，已經開始的安靜時間不變。"""
+        self._realert_s, self._ignore_s = realert_s, ignore_s
 
     def should_alert(self, job_id: str, failing: bool) -> bool:
         now = self._clock()

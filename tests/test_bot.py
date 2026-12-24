@@ -9,8 +9,8 @@ from helpers import Clock
 
 from p1s_monitor import bot as bot_module
 from p1s_monitor.bot import IgnoreButton, MonitorBot, Outbox, PauseButton
-from p1s_monitor.config import Secrets
-from p1s_monitor.control import PAUSE_TEXT, PauseResult
+from p1s_monitor.config import LIMITS, ConfigError, Secrets, Settings
+from p1s_monitor.control import PAUSE_TEXT, RESUME_TEXT, PauseResult, ResumeResult
 from p1s_monitor.messages import Notice
 
 SECRETS = Secrets("192.0.2.10", "S", "code", "token", 99, (1, 2))
@@ -20,10 +20,25 @@ class Actions:
     def __init__(self):
         self.calls = []
         self.result, self.ignored = PauseResult.PAUSED, True
+        self.resumed, self.error = ResumeResult.RESUMED, None
 
     async def pause(self, job_id):
         self.calls.append(("pause", job_id))
         return self.result
+
+    async def resume(self):
+        self.calls.append(("resume",))
+        return self.resumed
+
+    def settings(self):
+        self.calls.append(("settings",))
+        return Settings()
+
+    def change_setting(self, key, value):
+        self.calls.append(("change", key, value))
+        if self.error:
+            raise self.error
+        return Settings(**{key: value})
 
     def ignore(self, job_id):
         self.calls.append(("ignore", job_id))
@@ -53,12 +68,13 @@ async def bot():
 
 def test_commands_registered():
     commands = {c.name for c in MonitorBot(SECRETS, Actions()).tree.get_commands()}
-    assert commands == {"status", "snapshot", "pause"}
+    assert commands == {"status", "snapshot", "pause", "resume", "interval", "settings", "set"}
 
 
 @pytest.mark.parametrize(
     "method,args",
-    [("handle_pause", ("job1",)), ("handle_ignore", ("job1",)), ("handle_status", ()), ("handle_snapshot", ())],
+    [("handle_pause", ("job1",)), ("handle_ignore", ("job1",)), ("handle_status", ()), ("handle_snapshot", ()),
+     ("handle_resume", ()), ("handle_settings", ()), ("handle_set", ("sensitivity", 0.8))],
 )
 async def test_unauthorised_user_rejected(bot, method, args):
     act = interaction(user=3)
@@ -187,3 +203,45 @@ async def test_outbox_survives_permanent_error(monkeypatch):
     await drain(delivery, [important("壞的"), important("好的")], monkeypatch)
     assert delivery.sent == ["好的"]
     assert delivery.attempts == 2
+
+
+@pytest.mark.parametrize("result", list(ResumeResult))
+async def test_resume_reports_result(bot, result):
+    bot.actions.resumed = result
+    act = interaction()
+    act.response.defer.side_effect = lambda **_: bot.actions.calls.append("defer")
+    await bot.handle_resume(act)
+    assert bot.actions.calls == ["defer", ("resume",)]
+    text = act.followup.send.await_args.args[0]
+    assert RESUME_TEXT[result] in text
+    assert ("✅" in text) == (result is ResumeResult.RESUMED)
+
+
+async def test_set_reports_new_value(bot):
+    act = interaction()
+    await bot.handle_set(act, "snapshot_interval_min", 5)
+    assert bot.actions.calls == [("change", "snapshot_interval_min", 5)]
+    assert act.response.send_message.await_args.args[0] == "✅ 截圖間隔已改為 **5 分鐘**"
+
+
+async def test_set_reports_problem(bot):
+    bot.actions.error = ConfigError("超出範圍")
+    act = interaction()
+    await bot.handle_set(act, "sensitivity", 99)
+    assert act.response.send_message.await_args.args[0] == "⚠️ 沒有變更設定：超出範圍"
+
+
+async def test_settings_list(bot):
+    act = interaction()
+    await bot.handle_settings(act)
+    assert "截圖間隔" in act.response.send_message.await_args.args[0]
+
+
+async def test_command_options(bot):
+    """Discord 顯示的選項必須與可調整的設定一致。"""
+    commands = {c.name: c.to_dict(bot.tree) for c in bot.tree.get_commands()}
+    item, value = commands["set"]["options"]
+    assert {c["value"] for c in item["choices"]} == set(LIMITS)
+    assert (item["name"], value["name"]) == ("項目", "數值")
+    minutes = commands["interval"]["options"][0]
+    assert (minutes["min_value"], minutes["max_value"]) == (1, 240)

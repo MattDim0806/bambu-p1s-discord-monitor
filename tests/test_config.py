@@ -1,6 +1,9 @@
+from dataclasses import fields
+from pathlib import Path
+
 import pytest
 
-from p1s_monitor.config import ConfigError, Settings, load_config
+from p1s_monitor.config import LIMITS, ConfigError, Settings, load_config, update_setting
 
 FULL = {
     "PRINTER_IP": "192.0.2.10",
@@ -82,3 +85,75 @@ def test_repr_hides_secrets(tmp_path):
     text = repr(load_config(tmp_path))
     assert "code-secret" not in text
     assert "token-secret" not in text
+
+
+def test_every_setting_can_be_changed():
+    assert LIMITS.keys() == {f.name for f in fields(Settings)}
+    for key, limit in LIMITS.items():
+        assert limit.low <= getattr(Settings(), key) <= limit.high
+
+
+def test_default_threshold_matches_previous_behaviour():
+    assert Settings().alarm_threshold == 0.38
+
+
+def test_update_keeps_comments_and_other_lines(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_bytes("# 說明\r\nsnapshot_interval_min = 15  # 分鐘\r\nsensitivity = 1.2\r\n".encode())
+    settings = update_setting(path, "snapshot_interval_min", 5.0)
+    assert settings == Settings(snapshot_interval_min=5, sensitivity=1.2)
+    assert path.read_bytes().decode() == "# 說明\r\nsnapshot_interval_min = 5  # 分鐘\r\nsensitivity = 1.2\r\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+
+
+@pytest.mark.parametrize("before", [None, "", "sensitivity = 1.2", "# alarm_threshold = 0.6\n"])
+def test_update_adds_missing_setting(tmp_path, before):
+    path = tmp_path / "config.toml"
+    if before is not None:
+        path.write_text(before, encoding="utf-8")
+    assert update_setting(path, "alarm_threshold", 0.5).alarm_threshold == 0.5
+    text = path.read_text(encoding="utf-8")
+    assert text.endswith("alarm_threshold = 0.5\n") and text.startswith(before or "")
+
+
+def test_shipped_config_can_be_updated(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_bytes((Path(__file__).parents[1] / "config.toml").read_bytes())
+    for key, limit in LIMITS.items():
+        assert getattr(update_setting(path, key, limit.high), key) == limit.high
+    assert isinstance(update_setting(path, "retention_days", 7.0).retention_days, int)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [("snapshot_interval_min", 0), ("snapshot_interval_min", 241), ("alarm_threshold", 0.1),
+     ("alarm_threshold", float("nan")), ("retention_days", 1.5), ("printer_ip", 1)],
+)
+def test_update_rejects_bad_value(tmp_path, key, value):
+    path = tmp_path / "config.toml"
+    path.write_text("sensitivity = 1.2\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        update_setting(path, key, value)
+    assert path.read_text(encoding="utf-8") == "sensitivity = 1.2\n"
+
+
+@pytest.mark.parametrize("text", ["not toml at all", '"sensitivity" = 1.2\n', "typo_key = 1\n"])
+def test_update_never_damages_a_file_it_cannot_edit(tmp_path, text):
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        update_setting(path, "sensitivity", 0.8)
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_update_reports_unwritable_file(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text("sensitivity = 1.2\n", encoding="utf-8")
+
+    def fail(*_):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("os.replace", fail)
+    with pytest.raises(ConfigError, match="無法寫入"):
+        update_setting(path, "sensitivity", 0.8)
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]

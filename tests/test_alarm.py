@@ -60,3 +60,26 @@ def test_alert_policy():
     policy.ignore("a")
     clock.now += 1800
     assert policy.should_alert("a", True)
+
+
+def test_threshold_can_change_during_a_print():
+    alarm = AlarmEvaluator(1.0, Baseline(), threshold=0.6)
+    feed(alarm, [], 100)
+    results = [alarm.update([0.5]) for _ in range(15)]
+    assert 0.38 < results[-1][0] < 0.6 and not any(failing for _, failing in results)
+    alarm.threshold = 0.38
+    assert feed(alarm, [0.5], 1) == [True]
+
+
+def test_policy_times_can_change():
+    clock = Clock()
+    policy = AlertPolicy(600, 1800, clock)
+    policy.configure(60, 120)
+    assert policy.should_alert("a", True)
+    clock.now += 60
+    assert policy.should_alert("a", True)
+    policy.ignore("a")
+    clock.now += 119
+    assert not policy.should_alert("a", True)
+    clock.now += 1
+    assert policy.should_alert("a", True)
