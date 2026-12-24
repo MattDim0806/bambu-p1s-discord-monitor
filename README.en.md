@@ -63,7 +63,7 @@ While printing, the bot posts a camera image at a fixed interval (15 minutes by 
 - Estimated time left
 - Current / target nozzle and bed temperatures
 
-Nothing is sent while the printer is idle. Periodic snapshots also stop when the printer status can no longer be trusted, so that stale information does not look like everything is fine.
+Nothing is sent while the printer is idle. Periodic snapshots also stop when the printer status can no longer be trusted, to avoid posting outdated information.
 
 <p align="center">
   <img src="docs/images/snapshot.webp" width="640" alt="A periodic snapshot in Discord showing the file name, progress, layer, time left, nozzle and bed temperatures, and the camera image"><br>
@@ -73,14 +73,14 @@ Nothing is sent while the printer is idle. Periodic snapshots also stop when the
 ### 3. Spaghetti detection
 
 - Analyses one camera frame every 10 seconds using the open-source failure detection model from [Obico](https://github.com/TheSpaghettiDetective/obico-server) (ONNX format).
-- Runs on the CPU only. It takes about 0.07 seconds per frame on the developer's computer; no graphics card needed.
+- Runs on the CPU only. No graphics card needed.
 - A single suspicious frame does not trigger an alert. Following Obico's formula, short-term and long-term average scores are compared, which reduces false alarms.
 - The alert mentions you, shows the score and the threshold (for example `Score 0.42 (threshold 0.38)`), and includes a **photo with the suspicious areas marked** and two buttons:
   - **Pause print**: sends the pause command and reports whether the printer really paused.
   - **Ignore**: silences alerts for this print for 30 minutes (adjustable).
 - If you do nothing and the problem continues, you are reminded every 10 minutes.
 - The original frame behind each alert is saved on your computer (kept for 14 days by default) so you can review it or tune the sensitivity.
-- If the image is too dark (for example, the chamber light is off), detection stops and tells you, instead of pretending everything is fine.
+- If the image is too dark (for example, the chamber light is off), detection stops and the bot tells you.
 
 ### 4. Remote pause and resume
 
@@ -102,7 +102,7 @@ Nothing is sent while the printer is idle. Periodic snapshots also stop when the
 
 ### 5. Self-monitoring
 
-You should know when the monitor itself has a problem. It posts "🚨 Monitoring problem" and later "✅ Monitoring recovered".
+The bot also tells you when the monitor itself has a problem. It posts "🚨 Monitoring problem", and "✅ Monitoring recovered" once it is working again.
 
 | Problem | When you are notified |
 |---|---|
@@ -147,7 +147,7 @@ Bambu Lab printers report their status over the same MQTT protocol, but **the ca
 
 | Model | Status and pause | Snapshots and spaghetti detection | Notes |
 |---|---|---|---|
-| **P1S** | ✅ Supported | ✅ Supported | The model used for development. See below for what has been verified |
+| **P1S** | ✅ Supported | ✅ Supported | The model used for development and testing |
 | P1P | Should work | Should work | Not tested |
 | A1, A1 mini | Should work | Should work | Not tested |
 | X1 series, P2S | Should work | ❌ Not supported | Camera uses RTSPS (port 322), which is not implemented |
@@ -155,25 +155,6 @@ Bambu Lab printers report their status over the same MQTT protocol, but **the ca
 | X2D | Unknown | Unknown | No information yet |
 
 "Should work" is based on protocol documentation, not on real testing. If you try another model, please open an issue and share the result.
-
-### Verification status
-
-| Item | Automated tests | Real P1S |
-|---|---|---|
-| Reading status and temperatures, capturing camera images | ✅ | ✅ |
-| Discord login, `/status`, `/snapshot` | ✅ | ✅ |
-| Loading the detection model, analysis speed | ✅ | ✅ |
-| Recognising start, pause, resume and finish | ✅ | ✅ |
-| Periodic snapshots while printing | ✅ | ✅ |
-| Sending a spaghetti alert | ✅ (simulated scores) | ✅ Alerts are delivered, but false alarms happen: the black grid infill of a normal print was mistaken for spaghetti (score 0.42) |
-| Recognising real spaghetti | None | Not verified |
-| Remote pause | ✅ (simulated printer) | ✅ |
-| Remote resume (`/resume`) | ✅ (simulated printer) | Not verified |
-| Changing settings from Discord | ✅ | ✅ (snapshot interval) |
-| Disconnect and recovery notifications | ✅ | Not verified |
-| Automatic start | None | Not verified |
-
-Try it on an unimportant print first, then decide how much to rely on it.
 
 ---
 
@@ -486,6 +467,7 @@ Move-Item -Force config.backup.toml config.toml
 ## Limitations
 
 - **Spaghetti detection produces false alarms and misses.** It does not replace a person watching the printer, and it never pauses automatically.
+- These have not been fully confirmed on a real printer yet: recognising real spaghetti, `/resume`, disconnect and recovery notifications, and automatic start. Try the program on an unimportant print first.
 - No spaghetti alerts are sent for the first 30 frames (about 5 minutes) of a print.
 - No notifications are possible while the computer is off, asleep or offline. The program stops Windows from going to sleep by itself during a print, but cannot prevent you from putting it to sleep or shutting it down.
 - Some firmware versions do not report when a print started. If the same file is printed again while the program is not running, it may be treated as the same print.
