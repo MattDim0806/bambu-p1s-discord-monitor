@@ -15,7 +15,8 @@ from discord import app_commands
 
 from .config import LIMITS, ConfigError, Secrets, Settings
 from .control import PAUSE_TEXT, RESUME_TEXT, PauseResult, ResumeResult
-from .messages import Notice, setting_value, settings_text
+from .i18n import LANGUAGES, tr
+from .messages import Notice, late_text, setting_value, settings_text
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ class BotActions(Protocol):
     async def resume(self) -> ResumeResult: ...
     def settings(self) -> Settings: ...
     def change_setting(self, key: str, value: float) -> Settings: ...
+    def change_language(self, code: str) -> Settings: ...
     def ignore(self, job_id: str) -> bool: ...
     def status(self) -> Notice: ...
     def snapshot(self) -> Notice: ...
@@ -82,7 +84,7 @@ class PauseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"p1s:paus
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         style = discord.ButtonStyle.danger
-        super().__init__(discord.ui.Button(label="暫停列印", style=style, custom_id=f"p1s:pause:{job_id}"))
+        super().__init__(discord.ui.Button(label=tr("暫停列印"), style=style, custom_id=f"p1s:pause:{job_id}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
@@ -96,7 +98,7 @@ class IgnoreButton(discord.ui.DynamicItem[discord.ui.Button], template=r"p1s:ign
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         style = discord.ButtonStyle.secondary
-        super().__init__(discord.ui.Button(label="忽略", style=style, custom_id=f"p1s:ignore:{job_id}"))
+        super().__init__(discord.ui.Button(label=tr("忽略"), style=style, custom_id=f"p1s:ignore:{job_id}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
@@ -119,42 +121,60 @@ class MonitorBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.add_dynamic_items(PauseButton, IgnoreButton)
 
-        @self.tree.command(name="status", description="查看列印狀態、溫度與監控是否正常")
+        self._add_commands()
+
+    def _add_commands(self) -> None:
+        """以目前的語言建立所有指令；切換語言後會再呼叫一次。"""
+        self.tree.clear_commands(guild=None)
+
+        @self.tree.command(name="status", description=tr("查看列印狀態、溫度與監控是否正常"))
         async def status(interaction: discord.Interaction) -> None:
             await self.handle_status(interaction)
 
-        @self.tree.command(name="snapshot", description="立即傳送鏡頭畫面")
+        @self.tree.command(name="snapshot", description=tr("立即傳送鏡頭畫面"))
         async def snapshot(interaction: discord.Interaction) -> None:
             await self.handle_snapshot(interaction)
 
-        @self.tree.command(name="pause", description="暫停目前的列印")
+        @self.tree.command(name="pause", description=tr("暫停目前的列印"))
         async def pause(interaction: discord.Interaction) -> None:
             await self.handle_pause(interaction, None)
 
-        @self.tree.command(name="resume", description="繼續已暫停的列印")
+        @self.tree.command(name="resume", description=tr("繼續已暫停的列印"))
         async def resume(interaction: discord.Interaction) -> None:
             await self.handle_resume(interaction)
 
-        @self.tree.command(name="interval", description="調整列印中傳送截圖的間隔")
-        @app_commands.rename(minutes="分鐘")
-        @app_commands.describe(minutes="每隔幾分鐘傳送一次（1～240）")
+        @self.tree.command(name="interval", description=tr("調整列印中傳送截圖的間隔"))
+        @app_commands.rename(minutes=tr("分鐘"))
+        @app_commands.describe(minutes=tr("每隔幾分鐘傳送一次（1～240）"))
         async def interval(interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 240]) -> None:
             await self.handle_set(interaction, "snapshot_interval_min", minutes)
 
-        @self.tree.command(name="settings", description="查看所有設定的目前值")
+        @self.tree.command(name="settings", description=tr("查看所有設定的目前值"))
         async def settings(interaction: discord.Interaction) -> None:
             await self.handle_settings(interaction)
 
-        @self.tree.command(name="set", description="修改一項設定，立即生效")
-        @app_commands.rename(item="項目", value="數值")
-        @app_commands.describe(item="要修改的設定", value="新的數值，可用範圍請看 /settings")
+        @self.tree.command(name="set", description=tr("修改一項設定，立即生效"))
+        @app_commands.rename(item=tr("項目"), value=tr("數值"))
+        @app_commands.describe(item=tr("要修改的設定"), value=tr("新的數值，可用範圍請看 /settings"))
         @app_commands.choices(
-            item=[app_commands.Choice(name=limit.label, value=key) for key, limit in LIMITS.items()]
+            item=[app_commands.Choice(name=tr(limit.label), value=key) for key, limit in LIMITS.items()]
         )
         async def set_(interaction: discord.Interaction, item: str, value: float) -> None:
             await self.handle_set(interaction, item, value)
 
+        # 不翻譯，讓看不懂目前語言的人也能找到
+        @self.tree.command(name="language", description="切換機器人的語言 / Change the bot's language")
+        @app_commands.describe(language="語言 / Language")
+        @app_commands.choices(
+            language=[app_commands.Choice(name=name, value=code) for code, name in LANGUAGES.items()]
+        )
+        async def language_(interaction: discord.Interaction, language: str) -> None:
+            await self.handle_language(interaction, language)
+
     async def setup_hook(self) -> None:
+        await self.sync_commands()
+
+    async def sync_commands(self) -> None:
         try:
             channel = await self.fetch_channel(self._channel_id)
             self.tree.copy_global_to(guild=channel.guild)
@@ -167,7 +187,7 @@ class MonitorBot(discord.Client):
         channel = self.get_channel(self._channel_id) or await self.fetch_channel(self._channel_id)
         text, options = notice.text, _attachment(notice)
         if time.time() - notice.created_at > LATE_S:
-            text += "\n（延遲送達，發生於 " + time.strftime("%H:%M:%S", time.localtime(notice.created_at)) + "）"
+            text += "\n" + late_text(notice.created_at)
         mentions = discord.AllowedMentions.none()
         if notice.mention:
             text = f"<@{self._users[0]}>\n{text}"
@@ -184,7 +204,7 @@ class MonitorBot(discord.Client):
     async def _allowed(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id in self._users:
             return True
-        await interaction.response.send_message("你沒有使用這個機器人的權限", ephemeral=True)
+        await interaction.response.send_message(tr("你沒有使用這個機器人的權限"), ephemeral=True)
         return False
 
     async def handle_pause(self, interaction: discord.Interaction, job_id: str | None) -> None:
@@ -193,7 +213,7 @@ class MonitorBot(discord.Client):
         await interaction.response.defer(thinking=True)  # 等印表機確認會超過 Discord 的 3 秒限制
         result = await self.actions.pause(job_id)
         icon = "✅" if result is PauseResult.PAUSED else "ℹ️" if result is PauseResult.ALREADY_PAUSED else "⚠️"
-        await interaction.followup.send(f"{icon} {PAUSE_TEXT[result]}")
+        await interaction.followup.send(f"{icon} {tr(PAUSE_TEXT[result])}")
 
     async def handle_resume(self, interaction: discord.Interaction) -> None:
         if not await self._allowed(interaction):
@@ -201,7 +221,7 @@ class MonitorBot(discord.Client):
         await interaction.response.defer(thinking=True)
         result = await self.actions.resume()
         icon = "✅" if result is ResumeResult.RESUMED else "ℹ️" if result is ResumeResult.NOT_PAUSED else "⚠️"
-        await interaction.followup.send(f"{icon} {RESUME_TEXT[result]}")
+        await interaction.followup.send(f"{icon} {tr(RESUME_TEXT[result])}")
 
     async def handle_settings(self, interaction: discord.Interaction) -> None:
         if await self._allowed(interaction):
@@ -212,16 +232,34 @@ class MonitorBot(discord.Client):
             return
         try:
             changed = getattr(self.actions.change_setting(key, value), key)
-            text = f"✅ {LIMITS[key].label}已改為 **{setting_value(key, changed)}**"
+            text = tr(
+                "✅ {label}已改為 **{value}**", label=tr(LIMITS[key].label), value=setting_value(key, changed)
+            )
         except ConfigError as err:
-            text = f"⚠️ 沒有變更設定：{err}"
+            text = tr("⚠️ 沒有變更設定：{reason}", reason=err)
         await interaction.response.send_message(text)
+
+    async def handle_language(self, interaction: discord.Interaction, code: str) -> None:
+        if not await self._allowed(interaction):
+            return
+        try:
+            self.actions.change_language(code)
+        except ConfigError as err:
+            await interaction.response.send_message(tr("⚠️ 沒有變更設定：{reason}", reason=err))
+            return
+        text = tr(
+            "✅ 語言已改為 **{language}**。指令說明若沒有更新，請按 Ctrl+R 重新整理 Discord。",
+            language=LANGUAGES[code],
+        )
+        await interaction.response.send_message(text)
+        self._add_commands()
+        await self.sync_commands()
 
     async def handle_ignore(self, interaction: discord.Interaction, job_id: str) -> None:
         if not await self._allowed(interaction):
             return
         done = self.actions.ignore(job_id)
-        text = "🔕 已忽略，暫時不再提醒這次列印的炒麵警報" if done else PAUSE_TEXT[PauseResult.EXPIRED]
+        text = tr("🔕 已忽略，暫時不再提醒這次列印的炒麵警報") if done else tr(PAUSE_TEXT[PauseResult.EXPIRED])
         await interaction.response.send_message(text)
 
     async def handle_status(self, interaction: discord.Interaction) -> None:

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from p1s_monitor.config import LIMITS, ConfigError, Settings, load_config, update_setting
+from p1s_monitor.config import LIMITS, ConfigError, Settings, load_config, update_language, update_setting
 
 FULL = {
     "PRINTER_IP": "192.0.2.10",
@@ -70,6 +70,9 @@ def test_rejects_non_numeric_ids(tmp_path, key):
         ('realert_min = "ten"', "realert_min"),
         ("retention_days = 1.5", "retention_days"),
         ("typo_key = 1", "typo_key"),
+        ('language = "fr"', "language"),
+        ("language = [1]", "language"),
+        ("language = 1", "language"),
         ("not toml at all", "config.toml"),
     ],
 )
@@ -88,7 +91,7 @@ def test_repr_hides_secrets(tmp_path):
 
 
 def test_every_setting_can_be_changed():
-    assert LIMITS.keys() == {f.name for f in fields(Settings)}
+    assert LIMITS.keys() == {f.name for f in fields(Settings)} - {"language"}
     for key, limit in LIMITS.items():
         assert limit.low <= getattr(Settings(), key) <= limit.high
 
@@ -157,3 +160,21 @@ def test_update_reports_unwritable_file(tmp_path, monkeypatch):
     with pytest.raises(ConfigError, match="無法寫入"):
         update_setting(path, "sensitivity", 0.8)
     assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+
+
+def test_language_is_saved_and_loaded(tmp_path):
+    write_env(tmp_path, FULL)
+    path = tmp_path / "config.toml"
+    path.write_text("sensitivity = 1.2  # 註解\n", encoding="utf-8")
+    assert load_config(tmp_path).settings.language == "zh-TW"
+    assert update_language(path, "en") == Settings(sensitivity=1.2, language="en")
+    assert update_language(path, "zh-TW").language == "zh-TW"
+    update_language(path, "en")
+    assert path.read_text(encoding="utf-8") == 'sensitivity = 1.2  # 註解\nlanguage = "en"\n'
+    assert load_config(tmp_path).settings.language == "en"
+
+
+def test_unknown_language_is_rejected(tmp_path):
+    with pytest.raises(ConfigError):
+        update_language(tmp_path / "config.toml", "fr")
+    assert not (tmp_path / "config.toml").exists()

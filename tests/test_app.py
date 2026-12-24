@@ -497,3 +497,25 @@ async def test_resume_refused_when_printer_is_silent(world):
     world.advance(61, reporting=False)
     assert await world.monitor.resume() is ResumeResult.OFFLINE
     assert world.printer.resumes == 0
+
+
+async def test_language_changes_at_once_and_survives_restart(world, tmp_path):
+    world.say("RUNNING")
+    world.monitor.change_language("en")
+    world.say("PAUSE")
+    assert world.box.titles()[-1] == "⏸️ **Print paused**"
+    assert 'language = "en"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
+    world.monitor.change_language("zh-TW")
+    world.say("RUNNING")
+    assert world.box.titles()[-1] == "▶️ **列印已繼續**"
+    world.config = Config(SECRETS, Settings(language="en"), tmp_path / "data")
+    world.start()
+    world.say("FINISH")
+    assert world.box.titles()[-1] == "✅ **Print finished**"
+
+
+async def test_changing_other_settings_applies_language_edited_in_file(world, tmp_path):
+    (tmp_path / "config.toml").write_text('language = "en"\n', encoding="utf-8")
+    world.monitor.change_setting("realert_min", 5)
+    world.say("RUNNING")
+    assert "Print" in world.box.titles()[-1] or "print" in world.box.titles()[-1]

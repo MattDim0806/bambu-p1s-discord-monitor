@@ -114,6 +114,7 @@
 | `/interval 分鐘` | 調整列印中傳送截圖的間隔（1～240 分鐘） |
 | `/settings` | 查看所有設定的目前值與可調範圍 |
 | `/set 項目 數值` | 修改一項設定，例如警報分數門檻 |
+| `/language` | 切換機器人的語言：繁體中文或 English |
 
 用指令修改的設定會立即生效，並寫回 `config.toml`，重新啟動後仍然保留。IP、存取碼與 token 不能從 Discord 查看或修改。
 
@@ -156,7 +157,7 @@
 | 辨識真正的炒麵 | 無 | 尚未驗證 |
 | 遠端暫停 | ✅（模擬印表機） | ✅ |
 | 遠端繼續（`/resume`） | ✅（模擬印表機） | 尚未驗證 |
-| 從 Discord 調整設定 | ✅ | 尚未驗證 |
+| 從 Discord 調整設定 | ✅ | ✅（截圖間隔） |
 | 斷線與恢復通知 | ✅ | 尚未驗證 |
 | 開機自動啟動 | 無 | 尚未驗證 |
 
@@ -394,9 +395,10 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 
 ## 調整設定
 
-有兩種方式：
+有幾種方式：
 
 - **在 Discord 用 `/set`**：立即生效，並寫回 `config.toml`。
+- **語言用 `/language` 切換**：通知、按鈕、回覆與指令說明都會改變。已經送出的訊息不會變。命令列與記錄檔目前只有繁體中文。
 - **直接編輯 `config.toml`**：存檔後重新啟動程式才會生效。如果還沒重新啟動就用了 `/set`，檔案裡的其他修改也會一起生效。
 
 | 設定 | Discord 中的名稱 | 預設值 | Discord 可調範圍 | 說明 |
@@ -408,6 +410,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 | `ignore_min` | 忽略後安靜時間 | `30` | 1～1440 | 按下「忽略」後安靜幾分鐘 |
 | `retention_days` | 警報圖片保留 | `14` | 1～365（整數） | 警報圖片保留幾天，超過的會自動刪除 |
 | `dark_threshold` | 畫面過暗門檻 | `25` | 1～100 | 畫面平均亮度（0～255）低於此值時視為過暗 |
+| `language` | 用 `/language` 切換 | `"zh-TW"` | `"zh-TW"`、`"en"` | 機器人在 Discord 使用的語言 |
 
 修改過 `config.toml` 之後，用 `git pull` 更新程式時可能會出現衝突，請先備份這個檔案。
 
@@ -480,6 +483,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 | `health.py` | 監控本身的異常判斷 |
 | `control.py` | 暫停、繼續與結果確認 |
 | `config.py` | 讀取設定，以及從 Discord 修改設定 |
+| `i18n.py` | 英文翻譯與語言切換 |
 | `bot.py`、`messages.py` | Discord 機器人、指令、按鈕與通知內容 |
 | `app.py` | 組裝各部分、背景工作與記錄 |
 | `check.py` | `check` 指令 |

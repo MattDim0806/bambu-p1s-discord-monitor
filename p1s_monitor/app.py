@@ -19,11 +19,12 @@ import discord
 from .alarm import AlarmEvaluator, AlertPolicy
 from .bot import MonitorBot, Outbox
 from .camera import CameraClient, Frame
-from .config import Config, Secrets, Settings, update_setting
+from .config import Config, Secrets, Settings, update_language, update_setting
 from .control import PauseResult, PrintController, ResumeResult
 from .detector import Detector, draw, is_dark, model_path
 from .events import EventKind, JobTracker, is_printing, should_analyze
 from .health import BRIGHTNESS, CAMERA, DETECTOR, PRINTER, HealthMonitor
+from .i18n import set_language, tr
 from .messages import (
     STALE_FRAME_S,
     Notice,
@@ -145,6 +146,7 @@ class Monitor:
         keep_awake: Callable[[bool], None] = _keep_awake,
     ) -> None:
         settings = cfg.settings
+        set_language(settings.language)
         saved = store.load()
         self._settings, self._store, self._outbox, self._clock = settings, store, outbox, clock
         self._settings_path = cfg.settings_path
@@ -180,9 +182,10 @@ class Monitor:
         self._control.lose_sync()
         if link is Link.AUTH_FAILED:
             self._health.set(PRINTER, False, "存取碼錯誤，請更新 .env 後重新啟動", immediate=True)
+        elif self._connected:
+            self._health.set(PRINTER, False, "已連線，等待印表機回報狀態")
         else:
-            detail = "已連線，等待印表機回報狀態" if self._connected else "連線中斷"
-            self._health.set(PRINTER, False, detail)
+            self._health.set(PRINTER, False, "連線中斷")
 
     @property
     def _verified(self) -> bool:
@@ -276,7 +279,7 @@ class Monitor:
             return
         except Exception as err:  # 推論引擎的錯誤不可影響其他監控
             log.exception("炒麵偵測失敗")
-            detail = f"炒麵偵測已停止：{type(err).__name__}"
+            detail = tr("炒麵偵測已停止：{error}", error=type(err).__name__)
             self._health.set(DETECTOR, False, detail, immediate=True)
             return
         self._health.set(DETECTOR, True)
@@ -311,15 +314,25 @@ class Monitor:
 
     def change_setting(self, key: str, value: float) -> Settings:
         """寫回 config.toml 後立即套用；無法寫入時會丟出 ConfigError，且不變更任何設定。"""
-        before, settings = self._settings, update_setting(self._settings_path, key, value)
-        self._settings = settings
+        settings = update_setting(self._settings_path, key, value)
+        self._apply(settings)
+        log.info("Discord 調整設定：%s = %g", key, getattr(settings, key))
+        return settings
+
+    def change_language(self, code: str) -> Settings:
+        settings = update_language(self._settings_path, code)
+        self._apply(settings)
+        log.info("Discord 調整語言：%s", code)
+        return settings
+
+    def _apply(self, settings: Settings) -> None:
+        before, self._settings = self._settings, settings
+        set_language(settings.language)
         self._alarm.sensitivity, self._alarm.threshold = settings.sensitivity, settings.alarm_threshold
         self._policy.configure(settings.realert_min * 60, settings.ignore_min * 60)
         self._outbox.snapshot_ttl_s = self._snapshot_every
         if settings.snapshot_interval_min != before.snapshot_interval_min:
             self._next_snapshot = self._clock() + self._snapshot_every
-        log.info("Discord 調整設定：%s = %g", key, getattr(settings, key))
-        return settings
 
     def ignore(self, job_id: str) -> bool:
         if not self.tracker.job or self.tracker.job.id != job_id:

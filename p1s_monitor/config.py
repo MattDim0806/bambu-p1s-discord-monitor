@@ -10,6 +10,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from .i18n import DEFAULT_LANGUAGE, LANGUAGES, tr
+
 PRINTER_KEYS = ("PRINTER_IP", "PRINTER_SERIAL", "PRINTER_ACCESS_CODE")
 DISCORD_KEYS = ("DISCORD_TOKEN", "DISCORD_CHANNEL_ID", "DISCORD_ALLOWED_USER_IDS")
 
@@ -37,6 +39,7 @@ class Settings:
     ignore_min: float = 30
     retention_days: int = 14
     dark_threshold: float = 25
+    language: str = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -103,15 +106,21 @@ def _parse_settings(text: str) -> Settings:
     try:
         raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
-        raise ConfigError(f"config.toml 格式錯誤：{err}") from None
+        raise ConfigError(tr("config.toml 格式錯誤：{reason}", reason=err)) from None
     known = {f.name for f in fields(Settings)}
     for key, value in raw.items():
         if key not in known:
-            raise ConfigError(f"config.toml 有不認得的設定：{key}")
-        number_types = (int,) if key == "retention_days" else (int, float)
-        if isinstance(value, bool) or not isinstance(value, number_types) or value <= 0:
-            kind = "整數" if key == "retention_days" else "數字"
-            raise ConfigError(f"config.toml 的 {key} 必須是大於 0 的{kind}")
+            raise ConfigError(tr("config.toml 有不認得的設定：{key}", key=key))
+        if key == "language":
+            if value not in list(LANGUAGES):
+                codes = " / ".join(LANGUAGES)
+                raise ConfigError(tr("config.toml 的 language 必須是 {codes}", codes=codes))
+            continue
+        whole = key == "retention_days"
+        if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)) or value <= 0:
+            if whole:
+                raise ConfigError(tr("config.toml 的 {key} 必須是大於 0 的整數", key=key))
+            raise ConfigError(tr("config.toml 的 {key} 必須是大於 0 的數字", key=key))
     return Settings(**raw)
 
 
@@ -119,13 +128,23 @@ def update_setting(path: Path, key: str, value: float) -> Settings:
     """修改 config.toml 的一項設定並保留其他內容；失敗時檔案不變。回傳檔案中的所有設定。"""
     limit = LIMITS.get(key)
     if limit is None:
-        raise ConfigError(f"不認得的設定：{key}")
+        raise ConfigError(tr("不認得的設定：{key}", key=key))
     if not limit.low <= value <= limit.high:
-        raise ConfigError(f"{limit.label}必須介於 {limit.low:g}～{limit.high:g}")
+        label = tr(limit.label)
+        raise ConfigError(tr("{label}必須介於 {low:g}～{high:g}", label=label, low=limit.low, high=limit.high))
     if key == "retention_days" and value != int(value):
-        raise ConfigError(f"{limit.label}必須是整數")
+        raise ConfigError(tr("{label}必須是整數", label=tr(limit.label)))
     value = round(value, 3)
-    line = f"{value:g}"
+    return _update(path, key, value, f"{value:g}")
+
+
+def update_language(path: Path, code: str) -> Settings:
+    if code not in LANGUAGES:
+        raise ConfigError(tr("不支援的語言：{code}", code=code))
+    return _update(path, "language", code, f'"{code}"')
+
+
+def _update(path: Path, key: str, value: object, line: str) -> Settings:
     try:
         text = path.read_bytes().decode("utf-8-sig") if path.exists() else ""
         pattern = rf"^([ \t]*{key}[ \t]*=[ \t]*)[^#\r\n]*?([ \t]*(?:#[^\r\n]*)?\r?)$"
@@ -135,12 +154,13 @@ def update_setting(path: Path, key: str, value: float) -> Settings:
             text += (newline if text and not text.endswith("\n") else "") + f"{key} = {line}{newline}"
         settings = _parse_settings(text)
         if getattr(settings, key) != value:
-            raise ConfigError("無法修改 config.toml，請直接編輯檔案")
+            raise ConfigError(tr("無法修改 config.toml，請直接編輯檔案"))
         _replace(path, text)
     except UnicodeDecodeError:
-        raise ConfigError("config.toml 不是 UTF-8 編碼") from None
+        raise ConfigError(tr("config.toml 不是 UTF-8 編碼")) from None
     except OSError as err:
-        raise ConfigError(f"無法寫入 config.toml：{err.strerror or type(err).__name__}") from err
+        reason = err.strerror or type(err).__name__
+        raise ConfigError(tr("無法寫入 config.toml：{reason}", reason=reason)) from err
     return settings
 
 

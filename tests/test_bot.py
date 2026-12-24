@@ -11,6 +11,7 @@ from p1s_monitor import bot as bot_module
 from p1s_monitor.bot import IgnoreButton, MonitorBot, Outbox, PauseButton
 from p1s_monitor.config import LIMITS, ConfigError, Secrets, Settings
 from p1s_monitor.control import PAUSE_TEXT, RESUME_TEXT, PauseResult, ResumeResult
+from p1s_monitor.i18n import set_language
 from p1s_monitor.messages import Notice
 
 SECRETS = Secrets("192.0.2.10", "S", "code", "token", 99, (1, 2))
@@ -40,6 +41,13 @@ class Actions:
             raise self.error
         return Settings(**{key: value})
 
+    def change_language(self, code):
+        self.calls.append(("language", code))
+        if self.error:
+            raise self.error
+        set_language(code)
+        return Settings(language=code)
+
     def ignore(self, job_id):
         self.calls.append(("ignore", job_id))
         return self.ignored
@@ -68,13 +76,14 @@ async def bot():
 
 def test_commands_registered():
     commands = {c.name for c in MonitorBot(SECRETS, Actions()).tree.get_commands()}
-    assert commands == {"status", "snapshot", "pause", "resume", "interval", "settings", "set"}
+    assert commands == {"status", "snapshot", "pause", "resume", "interval", "settings", "set", "language"}
 
 
 @pytest.mark.parametrize(
     "method,args",
     [("handle_pause", ("job1",)), ("handle_ignore", ("job1",)), ("handle_status", ()), ("handle_snapshot", ()),
-     ("handle_resume", ()), ("handle_settings", ()), ("handle_set", ("sensitivity", 0.8))],
+     ("handle_resume", ()), ("handle_settings", ()), ("handle_set", ("sensitivity", 0.8)),
+     ("handle_language", ("en",))],
 )
 async def test_unauthorised_user_rejected(bot, method, args):
     act = interaction(user=3)
@@ -245,3 +254,48 @@ async def test_command_options(bot):
     assert (item["name"], value["name"]) == ("項目", "數值")
     minutes = commands["interval"]["options"][0]
     assert (minutes["min_value"], minutes["max_value"]) == (1, 240)
+
+
+def options(bot):
+    return {c.name: c.to_dict(bot.tree) for c in bot.tree.get_commands()}
+
+
+async def test_language_updates_reply_and_command_descriptions(bot):
+    bot.sync_commands = AsyncMock()
+    chinese = options(bot)
+    act = interaction()
+    await bot.handle_language(act, "en")
+    assert "**English**" in act.response.send_message.await_args.args[0]
+    bot.sync_commands.assert_awaited_once()
+    english = options(bot)
+    assert english.keys() == chinese.keys()
+    assert english["set"]["options"][0]["name"] == "setting"
+    text = str({name: data for name, data in english.items() if name != "language"})
+    assert not any("\u4e00" <= char <= "\u9fff" for char in text)
+    assert PauseButton("a").item.label == "Pause print"
+
+
+async def test_language_command_is_readable_in_both_languages(bot):
+    command = options(bot)["language"]
+    assert "語言" in command["description"] and "language" in command["description"].lower()
+    assert {c["value"]: c["name"] for c in command["options"][0]["choices"]} == {
+        "zh-TW": "繁體中文", "en": "English",
+    }
+
+
+async def test_failed_language_change_keeps_commands(bot):
+    bot.sync_commands = AsyncMock()
+    bot.actions.error = ConfigError("無法寫入")
+    act = interaction()
+    await bot.handle_language(act, "en")
+    assert "無法寫入" in act.response.send_message.await_args.args[0]
+    bot.sync_commands.assert_not_awaited()
+
+
+async def test_replies_in_english(bot):
+    set_language("en")
+    act = interaction()
+    await bot.handle_pause(act, None)
+    assert act.followup.send.await_args.args[0] == "✅ Print paused"
+    await bot.handle_set(act, "snapshot_interval_min", 5)
+    assert act.response.send_message.await_args.args[0] == "✅ Snapshot interval changed to **5 min**"

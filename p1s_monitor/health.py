@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .i18n import tr
+
 PRINTER = "印表機連線"
 CAMERA = "鏡頭"
 DETECTOR = "炒麵偵測"
@@ -61,4 +63,4 @@ class HealthMonitor:
         return changes
 
     def summary(self) -> dict[str, str]:
-        return {name: "正常" if item.ok else item.detail for name, item in self._components.items()}
+        return {name: tr("正常") if item.ok else item.detail for name, item in self._components.items()}

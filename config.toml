@@ -12,3 +12,5 @@ ignore_min = 30
 retention_days = 14
 # 畫面平均亮度（0–255）低於此值時視為過暗
 dark_threshold = 25
+# 機器人在 Discord 使用的語言：zh-TW 或 en / Bot language: zh-TW or en
+language = "zh-TW"
